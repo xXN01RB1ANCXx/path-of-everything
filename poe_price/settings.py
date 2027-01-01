@@ -1,0 +1,301 @@
+"""หน้าต่างตั้งค่า (Settings) + หน้าวิธีใช้งาน (Help).
+
+เป็นหน้าต่าง Tk ปกติ (มีกรอบ คลิกได้) แยกจาก overlay ที่คลิกทะลุ. เปิดด้วยปุ่ม F8
+(เปลี่ยนได้) หรือเปิดโปรแกรมซ้ำ.
+ใช้ฟอนต์ Leelawadee UI (ไทยคมชัด) + ตัวหนา ให้อ่านง่าย.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+import webbrowser
+from tkinter import font as tkfont
+from tkinter import ttk
+
+from . import art, theme
+from .config import AUTO_HIDE_CHOICES, REFRESH_CHOICES, TEXT_SCALE_CHOICES, DISPLAY_NAME, NOT_AFFILIATED, AppConfig
+from .help_text import HELP
+from .hotkeys import KEY_ORDER
+from .lang import LANGUAGES, current, tr
+from .leagues import DEFAULT_LEAGUE
+
+_CURRENCIES = ["divine", "exalted", "chaos"]
+# fallback เมื่อยังดึงรายชื่อลีกจาก poe.ninja ไม่ได้ (เพิ่งเปิด/เน็ตพัง) —
+# ปกติรายการจริงมาจาก client.fetch_league_index() ผ่านพารามิเตอร์ leagues ของ open_settings
+_LEAGUE_SUGGESTIONS = [DEFAULT_LEAGUE, f"HC {DEFAULT_LEAGUE}", "Standard", "Hardcore"]
+
+# ลิงก์สนับสนุน (YouTube membership) — เปิดในเบราว์เซอร์ ไม่ล็อกฟีเจอร์ใด ๆ
+SUPPORT_URL = "https://www.youtube.com/c/NokrangerChannel/join"
+
+
+def _hide_label(seconds: int) -> str:
+    return (tr(f"{seconds} วินาที", f"{seconds} seconds") if seconds
+            else tr("ไม่หายเอง (กดปุ่มซ้ำ)", "Never (press again)"))
+
+
+def _minutes(n: int) -> str:
+    return tr(f"{n} นาที", f"{n} minutes")
+
+
+_TEXT_SCALE_LABELS = {100: ("ปกติ", "Normal"), 125: ("ใหญ่", "Large"), 150: ("ใหญ่มาก", "Larger"),
+                      200: ("ใหญ่สุด", "Largest")}
+
+
+def _fonts():
+    return {
+        "small": tkfont.Font(family=theme.FONT, size=10),
+        "base": tkfont.Font(family=theme.FONT, size=12),
+        "btn": tkfont.Font(family=theme.FONT, size=12, weight="bold"),
+        "head": tkfont.Font(family=theme.FONT, size=14, weight="bold"),
+    }
+
+
+def open_help(parent: tk.Misc) -> tk.Toplevel:
+    """หน้าต่าง 'วิธีใช้งาน' — ข้อความอยู่ใน help_text.py."""
+    win = tk.Toplevel(parent)
+    win.title(f"{tr('วิธีใช้งาน', 'Help')} — {DISPLAY_NAME}")
+    win.attributes("-topmost", True)
+    win.resizable(False, False)
+    style = theme.dress(win)
+    f = win.fonts = _fonts()
+    win.columnconfigure(0, weight=1)
+    theme.Banner(win, tr("วิธีใช้งาน", "Help")).grid(row=0, column=0, columnspan=2, sticky="ew")
+
+    txt = tk.Text(win, width=56, height=26, wrap="word", font=f["base"],
+                  bg=art.NIGHT, fg=art.PARCHMENT, padx=26, pady=6, relief="flat", bd=0, highlightthickness=0,
+                  selectbackground=art.RAISED, selectforeground=art.GOLD_BRIGHT,
+                  cursor="arrow", spacing1=2, spacing2=2)
+    txt.tag_configure("h", font=f["head"], foreground=art.GOLD, spacing1=16, spacing3=6)
+
+    def add(text: str, tag: str | None = None):
+        txt.insert("end", f"✦  {text}\n", tag) if tag else txt.insert("end", text + "\n")
+
+    for heading, *texts in HELP:
+        add(tr(*texts), "h" if heading else None)
+
+    add(NOT_AFFILIATED)
+
+    txt.configure(state="disabled")
+    txt.grid(row=1, column=0, sticky="nsew")
+    bar = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
+    bar.grid(row=1, column=1, sticky="ns", padx=(0, 4))
+    txt.configure(yscrollcommand=bar.set)
+
+    style.configure("Help.TButton", font=f["btn"], padding=(30, 6))
+    ttk.Button(win, text=tr("ปิด (Close)", "Close"), style="Help.TButton",
+               command=win.destroy).grid(row=2, column=0, columnspan=2, pady=14)
+
+    win.update_idletasks()  # จอเตี้ย: ย่อช่องข้อความ (เลื่อนอ่านได้) ไม่ให้ปุ่มปิดตกขอบจอ
+    while win.winfo_reqheight() > win.winfo_screenheight() - win.winfo_fpixels("1i") and txt.cget("height") > 8:
+        txt.configure(height=txt.cget("height") - 1)
+        win.update_idletasks()
+
+    win.transient(parent)
+    theme.darken_title(win)
+    win.grab_set()
+    win.focus_force()
+    win.update_idletasks()
+    return win
+
+
+def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, on_quit=None,
+                  leagues: list[str] | None = None) -> tk.Toplevel:
+    win = tk.Toplevel(parent)
+    win.title(f"{DISPLAY_NAME} — {tr('ตั้งค่า (Settings)', 'Settings')}")
+    win.attributes("-topmost", True)
+    win.resizable(False, False)
+    style = theme.dress(win)
+    f = win.fonts = _fonts()
+
+    # ชื่อ style เฉพาะของหน้านี้ — ttk style ใช้ร่วมกันทั้งโปรแกรม
+    for name, font in (("TLabel", "base"), ("Dim.TLabel", "small"), ("Head.Gold.TLabel", "head"),
+                       ("TCheckbutton", "base"), ("TButton", "btn"), ("Primary.TButton", "btn"),
+                       ("Quiet.TButton", "base")):
+        style.configure(f"Set.{name}", font=f[font])
+    style.configure("Set.TButton", padding=(14, 4))
+    style.configure("Set.Primary.TButton", padding=(34, 7))
+    style.configure("Set.Quiet.TButton", padding=(14, 7))
+    win.option_add("*TCombobox*Listbox.font", f["base"])
+
+    win.columnconfigure(0, weight=1)
+    theme.Banner(win, tr("ตั้งค่า", "Settings")).grid(row=0, column=0, sticky="ew")
+    frm = ttk.Frame(win, padding=(26, 14, 26, 14))
+    frm.grid(row=1, column=0)
+    # สองคอลัมน์: ราคา+การแสดงผล | ปุ่มลัด+ตัวเลือก — เตี้ยพอสำหรับจอโน้ตบุ๊ก
+    left, right = ttk.Frame(frm), ttk.Frame(frm)
+    left.grid(row=0, column=0, sticky="n")
+    tk.Frame(frm, width=1, bg=art.GOLD_DIM).grid(row=0, column=1, sticky="ns", padx=26, pady=8)
+    right.grid(row=0, column=2, sticky="n")
+
+    def section(box: ttk.Frame, row: int, text: str) -> None:
+        ttk.Label(box, text=f"✦  {text}", style="Set.Head.Gold.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(10 if row else 0, 6))
+
+    def row_label(box: ttk.Frame, row: int, thai: str, english: str) -> None:
+        cell = ttk.Frame(box)
+        cell.grid(row=row, column=0, sticky="w", padx=(0, 22), pady=4)
+        ttk.Label(cell, text=tr(thai, english), style="Set.TLabel").grid(row=0, column=0)
+        if current() == "th":  # ไทยมีคำอังกฤษกำกับ
+            ttk.Label(cell, text=english, style="Set.Dim.TLabel").grid(row=0, column=1, padx=(8, 0))
+
+    def choice(box: ttk.Frame, row: int, variable: tk.StringVar, values, state: str = "readonly", width: int = 21):
+        box_ = ttk.Combobox(box, textvariable=variable, values=values, state=state, width=width, font=f["base"])
+        box_.grid(row=row, column=1, sticky="e", pady=4)
+        # เลือกแล้วตัวหนังสือไม่ต้องค้างเป็นแถบเลือก
+        box_.bind("<<ComboboxSelected>>", lambda _e: box_.selection_clear())
+
+    # ---- ซ้าย: ราคา ----
+    section(left, 0, tr("ราคา", "Prices"))
+    # ลีก — รายการจาก poe.ninja (ถ้าดึงได้) ไม่งั้นใช้ fallback; ยังพิมพ์ชื่อเองได้เสมอ
+    row_label(left, 1, "ลีก", "League")
+    league_values = list(leagues) if leagues else list(_LEAGUE_SUGGESTIONS)
+    if config.league not in league_values:
+        league_values.insert(0, config.league)
+    league_var = tk.StringVar(value=config.league)
+    choice(left, 1, league_var, league_values, state="normal")
+
+    row_label(left, 2, "หน่วยเงิน", "Currency")
+    currency_var = tk.StringVar(value=config.currency)
+    choice(left, 2, currency_var, _CURRENCIES)
+
+    row_label(left, 3, "ดึงราคาใหม่ทุก", "Refresh every")
+    refresh_choices = {_minutes(n): n for n in REFRESH_CHOICES}
+    refresh_var = tk.StringVar(value=_minutes(config.refresh_minutes))
+    choice(left, 3, refresh_var, list(refresh_choices))
+
+    if on_refresh is not None:
+        def refresh() -> None:
+            refresh_btn.state(["disabled"])  # กันกดซ้ำระหว่างดึง
+            msg.config(text=tr("กำลังดึงราคาใหม่… (refreshing)", "Refreshing…"), foreground=art.MIST)
+            on_refresh()
+
+        def refresh_done(text: str, ok: bool) -> None:
+            """App เรียกเมื่อดึงเสร็จ (Tk thread) — ไม่งั้นข้อความ "กำลังดึง…" ค้างเหมือนยังไม่เสร็จ."""
+            refresh_btn.state(["!disabled"])
+            msg.config(text=("✓ " if ok else "") + text, foreground=art.GREEN if ok else art.RED)
+
+        refresh_btn = ttk.Button(left, text=tr("ดึงราคาใหม่ตอนนี้ (Refresh prices)", "Refresh prices now"),
+                                 style="Set.TButton", command=refresh)
+        refresh_btn.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 4))
+        win.refresh_done = refresh_done
+
+    # ---- ซ้าย: การแสดงผลบนจอเกม ----
+    section(left, 5, tr("การแสดงผลบนเกม", "On-screen display"))
+    row_label(left, 6, "ความทึบ", "Opacity")
+    alpha_var = tk.IntVar(value=config.window_alpha)
+    ttk.Scale(left, from_=60, to=255, variable=alpha_var, orient="horizontal").grid(
+        row=6, column=1, sticky="ew", pady=4)
+
+    row_label(left, 7, "ขนาดตัวหนังสือราคา", "Price text size")  # ไม่ใช่ของหน้านี้
+    scale_choices = {tr(*_TEXT_SCALE_LABELS[n]): n for n in TEXT_SCALE_CHOICES}
+    scale_var = tk.StringVar(value=tr(*_TEXT_SCALE_LABELS[config.text_scale]))
+    choice(left, 7, scale_var, list(scale_choices))
+
+    # หายเอง (F9/F7) — ป้าย Ctrl+C หายเองใน 15 วินาทีอยู่แล้ว
+    row_label(left, 8, "ราคาหายเอง", "Auto-hide")
+    hide_choices = {_hide_label(n): n for n in sorted({*AUTO_HIDE_CHOICES, config.auto_hide})}
+    hide_var = tk.StringVar(value=_hide_label(config.auto_hide))
+    choice(left, 8, hide_var, list(hide_choices))
+
+    # ---- ซ้าย: ภาษา (หัวข้อสองภาษาเสมอ คนที่อ่านภาษาปัจจุบันไม่ออกต้องหาเจอ) ----
+    section(left, 9, "ภาษา / Language")
+    row_label(left, 10, "ภาษาของโปรแกรม", "Program language")
+    language_choices = {name: code for code, name in LANGUAGES.items()}
+    language_var = tk.StringVar(value=LANGUAGES[config.language])
+    choice(left, 10, language_var, list(language_choices))
+
+    # ---- ขวา: ปุ่มลัด ----
+    section(right, 0, tr("ปุ่มลัด", "Hotkeys"))
+    toggle_var = tk.StringVar(value=config.toggle_key)
+    currkey_var = tk.StringVar(value=config.currency_key)
+    setkey_var = tk.StringVar(value=config.settings_key)
+    iconkey_var = tk.StringVar(value=config.icon_key)
+    marketkey_var = tk.StringVar(value=config.market_key)
+    for r, (thai, english, var) in enumerate([
+        ("แสดง / ซ่อนราคา", "Show / hide", toggle_var),
+        ("สลับหน่วยเงิน", "Currency", currkey_var),
+        ("จำรูปในช่อง", "Icon scan", iconkey_var),
+        ("ค้นตลาด หลัง Ctrl+C", "Market search", marketkey_var),
+        ("เปิดหน้านี้", "Open this page", setkey_var),
+    ], start=1):
+        row_label(right, r, thai, english)
+        choice(right, r, var, KEY_ORDER, width=9)
+    row_label(right, 6, "ปิดโปรแกรม", "Quit")
+    ttk.Label(right, text="Ctrl+Alt+Q", style="Set.Dim.TLabel").grid(row=6, column=1, sticky="w")
+
+    # ---- ขวา: ตัวเลือก ----
+    section(right, 7, tr("ตัวเลือก", "Options"))
+    clip_var = tk.BooleanVar(value=config.clipboard_mode)
+    clip_text = tr("โหมด Ctrl+C — กด Ctrl+C บนไอเทมในเกม\n= ขึ้นราคาข้างเมาส์",
+                   "Ctrl+C mode — press Ctrl+C on an item\n= price next to the mouse")
+    ttk.Checkbutton(right, text=f" {clip_text}".replace("\n", "\n "), variable=clip_var, style="Set.TCheckbutton").grid(
+        row=8, column=0, columnspan=2, sticky="w", pady=3)
+
+    msg = ttk.Label(frm, text="", style="Set.TLabel", foreground=art.RED, wraplength=round(640 * theme.scale(win)))
+    msg.grid(row=1, column=0, columnspan=3, pady=(8, 0))
+
+    def save() -> None:
+        keys = (toggle_var.get(), currkey_var.get(), iconkey_var.get(), setkey_var.get(), marketkey_var.get())
+        if len(set(keys)) < len(keys):
+            msg.config(text=tr("ปุ่มลัดซ้ำกัน — เลือกไม่ให้ซ้ำ  (duplicate keys)", "Two hotkeys are the same — pick different ones"),
+                       foreground=art.RED)
+            return
+        result = {
+            "league": league_var.get().strip() or config.league,
+            "currency": currency_var.get(),
+            "toggle_key": toggle_var.get(),
+            "currency_key": currkey_var.get(),
+            "icon_key": iconkey_var.get(),
+            "settings_key": setkey_var.get(),
+            "market_key": marketkey_var.get(),
+            "window_alpha": int(alpha_var.get()),
+            "text_scale": scale_choices[scale_var.get()],
+            "auto_hide": hide_choices[hide_var.get()],
+            "refresh_minutes": refresh_choices[refresh_var.get()],
+            "clipboard_mode": bool(clip_var.get()),
+            "language": language_choices[language_var.get()],
+        }
+        win.destroy()
+        on_save(result)
+
+    # ---- แถวล่าง: วิธีใช้ | บันทึก ยกเลิก | ปิดโปรแกรม ----
+    bottom = ttk.Frame(frm)
+    bottom.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 10))
+    bottom.columnconfigure((0, 3), weight=1, uniform="side")
+    ttk.Button(bottom, text=tr("วิธีใช้งาน (Help)", "Help"), style="Set.TButton",
+               command=lambda: open_help(win)).grid(row=0, column=0, sticky="w")
+    ttk.Button(bottom, text=tr("บันทึก (Save)", "Save"), style="Set.Primary.TButton", command=save).grid(row=0, column=1)
+    ttk.Button(bottom, text=tr("ยกเลิก (Cancel)", "Cancel"), style="Set.Quiet.TButton", command=win.destroy).grid(
+        row=0, column=2, padx=(8, 0))
+    if on_quit is not None:
+        def quit_app() -> None:
+            win.destroy()
+            on_quit()
+
+        ttk.Button(bottom, text=tr("ปิดโปรแกรม (Quit)", "Quit"), style="Set.TButton", command=quit_app).grid(
+            row=0, column=3, sticky="e")
+
+    theme.Divider(frm).grid(row=3, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+    support = ttk.Label(frm, text=tr("❤  สนับสนุนผู้พัฒนาต้นฉบับ — สมัครสมาชิกช่อง Nokranger (YouTube)",
+                                   "❤  Support the original developer — join the Nokranger channel (YouTube)"),
+                        cursor="hand2", style="Set.TLabel", foreground=art.RED)
+    support.grid(row=4, column=0, columnspan=3)
+    support.bind("<Button-1>", lambda _e: webbrowser.open(SUPPORT_URL))
+    ttk.Label(frm, text=f"{tr('ข้อมูลราคาจาก poe.ninja', 'Price data from poe.ninja')}  ·  {NOT_AFFILIATED}", style="Set.Dim.TLabel").grid(
+        row=5, column=0, columnspan=3, pady=(2, 0))
+
+    # จอเล็ก (โน้ตบุ๊ก 1080p ที่ scale 125-150%): ลดตัวหนังสือจนปุ่มบันทึกไม่ตกขอบจอ
+    win.update_idletasks()
+    inch = round(win.winfo_fpixels("1i"))  # เผื่อแถบชื่อ + taskbar ~1 นิ้ว
+    while (win.winfo_reqheight() > win.winfo_screenheight() - inch
+           or win.winfo_reqwidth() > win.winfo_screenwidth() - inch // 4) and f["base"].cget("size") > 7:
+        for font in f.values():
+            font.configure(size=font.cget("size") - 1)
+        win.update_idletasks()
+
+    # ห้าม transient(parent): parent คือ overlay ซึ่งซ่อนตัวเองเมื่อไม่มีอะไรโชว์ — หน้านี้จะหายตามไปด้วย
+    theme.darken_title(win)
+    win.grab_set()
+    win.focus_force()
+    win.update_idletasks()
+    return win
