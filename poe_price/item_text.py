@@ -40,6 +40,8 @@ _THAI_RARITY = {"ธรรมดา": "Normal", "เมจิก": "Magic", "แ
                 "เงินตรา": "Currency", "หิน": "Gem"}
 
 _STACK = re.compile(r"^(?:Stack Size|ขนาดกอง):\s*([\d,.\s]+)/")
+_ITEM_LEVEL = re.compile(r"^Item Level:\s*(\d+)")
+_NEEDS_LEVEL = re.compile(r"^Require[sd]?:? Level (\d+)")
 _GEM_LEVEL = re.compile(r"^(?:Level|เลเวล):\s*(\d+)")
 
 
@@ -53,6 +55,8 @@ class ParsedItem:
     gem_level: int | None = None
     corrupted: bool = False
     unidentified: bool = False
+    item_level: int | None = None      # สองตัวนี้อ่านจากเกมภาษาอังกฤษเท่านั้น
+    needs_level: int | None = None
 
 
 def looks_like_item(text: str) -> bool:
@@ -94,6 +98,7 @@ def parse_item_text(text: str) -> ParsedItem | None:
 
     stack = 1
     gem_level = None
+    item_level = needs_level = None
     corrupted = False
     # ยูนีคที่ identify แล้วมีสองบรรทัดเสมอ (ชื่อ + ฐาน) — ใช้ได้ทุกภาษา ไม่ต้องรู้คำว่า Unidentified
     unidentified = rarity == "Unique" and len(names) == 1
@@ -101,12 +106,16 @@ def parse_item_text(text: str) -> ParsedItem | None:
     for section in sections[1:]:
         # ส่วน "Requires"/"Requirements" มี "Level: N" ที่เป็นเลเวลตัวละคร ไม่ใช่เลเวลเจม
         if section[0].startswith(_REQUIRES):
+            if (m := _NEEDS_LEVEL.match(section[0])):
+                needs_level = int(m.group(1))
             continue
         for line in section:
             if line in _CORRUPTED:
                 corrupted = True
             elif line == "Unidentified":
                 unidentified = True
+            elif (m := _ITEM_LEVEL.match(line)):
+                item_level = int(m.group(1))
             elif (m := _STACK.match(line)):
                 digits = re.sub(r"[^\d]", "", m.group(1))
                 stack = max(1, int(digits)) if digits else 1
@@ -115,4 +124,4 @@ def parse_item_text(text: str) -> ParsedItem | None:
 
     return ParsedItem(item_class=item_class, rarity=rarity, name=name, base_type=base,
                       stack=stack, gem_level=gem_level, corrupted=corrupted,
-                      unidentified=unidentified)
+                      unidentified=unidentified, item_level=item_level, needs_level=needs_level)

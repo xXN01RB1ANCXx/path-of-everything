@@ -48,6 +48,24 @@ def entry_value(entry: PriceEntry, unit: str) -> float:
     return entry.divine_value
 
 
+def week_range(entry: PriceEntry, unit: str) -> tuple[float, float] | None:
+    """(ต่ำสุด, สูงสุด) ของราคากลางใน 7 วัน. ไม่ใช่ช่วงราคาที่คนตั้งขาย — poe.ninja ไม่ได้ให้มา. ข้อมูลไม่พอ -> None."""
+    if not entry.has_market_data or len(entry.trend) < 2 or min(entry.trend) <= -100:
+        return None
+    first_day = entry_value(entry, unit) / (1 + entry.trend[-1] / 100)
+    return first_day * (1 + min(entry.trend) / 100), first_day * (1 + max(entry.trend) / 100)
+
+
+def reliability(entry: PriceEntry) -> int | None:
+    """ราคากลางเชื่อได้แค่ไหน: 2 สูง / 1 กลาง / 0 ต่ำ. ดูจำนวนรายการขาย แล้วลดหนึ่งขั้นถ้าราคาใน 7 วันเหวี่ยงเกิน 3 เท่า.
+    ไม่รู้จำนวนรายการ -> None."""
+    if not entry.has_market_data or entry.listings is None:
+        return None
+    level = 2 if entry.listings >= 100 else 1 if entry.listings >= 20 else 0
+    week = week_range(entry, "divine")
+    return max(0, level - 1) if week and week[1] > week[0] * 3 else level
+
+
 def fmt_price(value: float) -> str:
     """ตัวเลขราคาบนป้าย: 4 หลักสำคัญ (0.0031 / 25.3), ค่ามากใส่คอมมา (134,054),
     ไม่มีเลขแบบ 1e+05 / 6.7e-05 ที่คนอ่านไม่ออก. ปัดแค่ตอนโชว์ — ตัวราคาเก็บละเอียดไว้คูณจำนวน."""

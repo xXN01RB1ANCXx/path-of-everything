@@ -1,15 +1,18 @@
-"""poe.ninja (PoE2) exchange API client.
+"""ดึงราคาจากเซิร์ฟเวอร์ของโปรแกรมเอง (server/worker.js) แล้ว parse เป็น {key -> PriceEntry}.
 
-ยิงไปที่ exchange/current/overview ทีละ "type" แล้ว parse JSON ออกมาเป็น
-dict ของ {key -> PriceEntry}. ใช้ urllib จาก standard library ล้วน ไม่มี dep.
+ราคาเป็นของ poe.ninja: เซิร์ฟเวอร์ไปดึงมาเก็บชั่วโมงละครั้ง แล้วส่งต่อคำตอบเดิมของ poe.ninja ทุกหมวดในก้อนเดียว.
+โปรแกรมบนเครื่องผู้ใช้ห้ามต่อ poe.ninja เอง ไม่ว่ากรณีไหน (เขาขอไว้ ม.ค. 2027) — เซิร์ฟเวอร์ล่มก็ใช้ราคาเดิมไปก่อน.
+ใช้ urllib จาก standard library ล้วน ไม่มี dep.
 
-รูปร่าง response (exchange/current/overview):
+ก้อนที่ได้: {"league", "fetchedAt", "types": {"Currency": {"at", "data": <คำตอบของ poe.ninja>}, ...}}
+
+data ของหมวดแลกเปลี่ยน (EXCHANGE_TYPES):
   items[]      -> { id, name }            ใช้ map id -> ชื่อแสดงผล
   lines[]      -> { id, primaryValue }    ราคาในสกุล primary ของลีก
   core.primary -> "divine" | "exalted"    primaryValue คิดเป็นสกุลไหน
   core.rates   -> { exalted, divine, ... } กี่หน่วยของสกุลนั้น = 1 primary
 
-ยูนีคใช้ stash/current/item/overview: ไม่มี items[], ชื่ออยู่ใน lines[].name
+data ของยูนีค (UNIQUE_TYPES): ไม่มี items[], ชื่ออยู่ใน lines[].name
 (+ listingCount, corrupted) ส่วน core เหมือนกัน — ดู parse_item_response.
 """
 
@@ -17,24 +20,27 @@ from __future__ import annotations
 
 import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import replace
+import zlib
+from dataclasses import dataclass, replace
+from email.utils import parsedate_to_datetime
 
 from . import __version__
-from .leagues import LeagueIndex, parse_index_state
+from .icon_urls import icon_url
+from .leagues import LeagueIndex, parse_league_index
 from .models import PriceEntry
 from .normalizer import normalize
 
-BASE_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
-# รายชื่อลีกทั้งหมด (host เดียวกับราคา — poe.ninja เท่านั้น ตาม SECURITY.md)
-LEAGUES_URL = "https://poe.ninja/poe2/api/data/index-state"
+# เซิร์ฟเวอร์ราคาของโปรแกรม (Cloudflare Worker). เปลี่ยนที่อยู่ = โปรแกรมเวอร์ชันเก่าดึงราคาไม่ได้
+PRICE_SERVER = "https://prices.path-of-everything.workers.dev"
 
 # หมวด "GENERAL" ของ poe.ninja ที่ยิง exchange API ได้จริง (ยืนยันครบ 15 หมวดกับลีก
 # Conquerors of Wraeclast). รายชื่อหมวดไม่มี API ให้ดึง (ฝังอยู่ใน JS ของหน้าเว็บ) —
 # เช็คหมวดใหม่ได้จาก sidebar หมวด General ที่ poe.ninja/poe2/economy. ชื่อไอเทมในแต่ละหมวดมาจาก API ทุกรอบ — ไอเทมใหม่ในหมวดเดิม
-# ตีราคาได้เองโดยไม่ต้องแก้โค้ด; ต้องแก้ตรงนี้เฉพาะตอน poe.ninja เพิ่ม "หมวดใหม่".
+# ตีราคาได้เองโดยไม่ต้องแก้โค้ด; ต้องแก้ตรงนี้ (และใน server/worker.js) เฉพาะตอน poe.ninja เพิ่ม "หมวดใหม่".
 # ครอบคลุมของที่โผล่ในเกือบทุก panel รวม alloy (อยู่ในหมวด Verisium). ต้นฉบับใช้แค่ 5
 # หมวด (Currency/Runes/Expedition/Verisium/UncutGems) เพราะทำเฉพาะ panel Verisium Remnant —
 # เราดึงกว้างกว่าเพื่อตีราคาของทั่วไปได้. ปรับชุดได้ผ่าน PriceRepository(types=...).
@@ -55,7 +61,6 @@ EXCHANGE_TYPES: tuple[str, ...] = (
 # line ตรง ๆ ไม่มี items[] ให้ map id). ราคา = ราคาที่ poe.ninja โชว์ (ไม่ดู roll/corrupt ของชิ้นจริง)
 # ชื่อซ้ำ (เช่น ฐานปกติ vs Runemastered, corrupted) เลือกตัวที่ขายกันเยอะสุด.
 #   slug unique-relics -> type "UniqueSanctumRelics" (ที่เหลือ PascalCase ของ slug)
-ITEM_BASE_URL = "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
 UNIQUE_TYPES: tuple[str, ...] = (
     "UniqueWeapons", "UniqueArmours", "UniqueAccessories", "UniqueFlasks",
     "UniqueCharms", "UniqueJewels", "UniqueSanctumRelics", "UniqueTablets",
@@ -70,73 +75,122 @@ SINGLE_TYPES: tuple[str, ...] = ("UncutGems", "LineageSupportGems")
 ALL_TYPES: tuple[str, ...] = EXCHANGE_TYPES + UNIQUE_TYPES
 
 # บอกชื่อโปรแกรมตรง ๆ ทุกที่ที่ต่อ (ไม่ปลอมเป็นเบราว์เซอร์) — เจ้าของเว็บจะได้รู้ว่าใครเรียก
-# และติดต่อได้. ลองกับ poe.ninja แล้ว (ธ.ค. 2026) ได้ข้อมูลครบทุกหมวด ไม่ต้องมี Referer.
 USER_AGENT = f"PathOfEverything/{__version__} (modified copy of +https://github.com/nokranger/poe-price-check)"
-_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json", "Accept-Encoding": "gzip"}
+
+
+# ราคาทั้งลีก ~1.7 MB (บีบแล้ว ~0.3 MB). เกินนี้มาก = ไม่ใช่ข้อมูลของเรา
+_MAX_BYTES = 20_000_000
 
 
 class PriceFetchError(RuntimeError):
-    """ดึงราคาของ type หนึ่งไม่สำเร็จ (HTTP error / network / JSON เพี้ยน)."""
+    """ดึงข้อมูลไม่สำเร็จ (HTTP error / network / JSON เพี้ยน)."""
 
 
-def build_request(league: str, exchange_type: str) -> urllib.request.Request:
-    query = urllib.parse.urlencode({"league": league, "type": exchange_type})
-    base = ITEM_BASE_URL if exchange_type in UNIQUE_TYPES else BASE_URL
-    url = f"{base}?{query}"
-    return urllib.request.Request(url, headers=_HEADERS)
+@dataclass(frozen=True)
+class PriceFeed:
+    """ราคาทั้งลีกจากเซิร์ฟเวอร์หนึ่งก้อน. หมวดที่ไม่มีใน parts = เซิร์ฟเวอร์ยังไม่มีให้."""
+
+    fetched_at: float  # epoch ตามนาฬิกาเครื่องนี้ ที่เซิร์ฟเวอร์ดึงจาก poe.ninja
+    parts: dict[str, dict[str, PriceEntry]]
 
 
-def fetch_type(league: str, exchange_type: str, timeout: float = 30.0) -> dict[str, PriceEntry]:
-    """ดึงและ parse ราคา 1 หมวด. ถ้า fail จะ raise PriceFetchError."""
-    req = build_request(league, exchange_type)
+def build_request(path: str) -> urllib.request.Request:
+    return urllib.request.Request(PRICE_SERVER + path, headers=_HEADERS)
+
+
+def _get(path: str, timeout: float) -> tuple[bytes, float]:
+    """(เนื้อหา, เวลาของเซิร์ฟเวอร์). ทุกความผิดพลาด -> PriceFetchError.
+
+    ต้องห่อทุกแบบ (เน็ตหลุดกลางทาง, gzip ขาด ฯลฯ) ไม่ใช่แค่ HTTP/URL error —
+    ผู้เรียกรันบน background thread ตอนเปิดโปรแกรม ถ้ามี exception หลุดไป thread จะตาย
+    แล้วสถานะบนจอค้างที่ "กำลังดึงราคาครั้งแรก…" ตลอด (บั๊กของ v0.1.8).
+    """
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
+        with urllib.request.urlopen(build_request(path), timeout=timeout) as resp:
+            raw = resp.read(_MAX_BYTES + 1)
+            zipped = resp.headers.get("Content-Encoding", "").lower() == "gzip"
+            now = _http_date(resp.headers.get("Date"))
+        if zipped:
+            unzip = zlib.decompressobj(31)
+            raw = unzip.decompress(raw, _MAX_BYTES + 1)
+            if len(raw) <= _MAX_BYTES and not unzip.eof:
+                raise ValueError("truncated gzip")
+        if len(raw) > _MAX_BYTES:
+            raise ValueError("response too large")
+        return raw, now
     except urllib.error.HTTPError as exc:
-        raise PriceFetchError(f"{exchange_type}: HTTP {exc.code}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise PriceFetchError(f"{exchange_type}: {exc}") from exc
-    if exchange_type in UNIQUE_TYPES:
-        return parse_item_response(raw)
-    prices = parse_response(raw)
-    if exchange_type in SINGLE_TYPES:
+        raise PriceFetchError(f"{path}: HTTP {exc.code}") from exc
+    except (OSError, ValueError, zlib.error, http.client.HTTPException) as exc:
+        raise PriceFetchError(f"{path}: {exc!r}") from exc
+
+
+def _http_date(value: str | None) -> float:
+    try:
+        return parsedate_to_datetime(value).timestamp()
+    except (TypeError, ValueError):
+        return time.time()
+
+
+def fetch_prices(league: str, timeout: float = 30.0) -> PriceFeed:
+    """ดึงราคาทั้งลีก (คำขอเดียว). ถ้า fail จะ raise PriceFetchError."""
+    raw, server_now = _get(f"/v1/prices/{urllib.parse.quote(league, safe='')}.json", timeout)
+    try:
+        return parse_feed(raw, server_now)
+    except ValueError as exc:
+        raise PriceFetchError(f"{league}: {exc!r}") from exc
+
+
+def parse_feed(raw: bytes | str, server_now: float) -> PriceFeed:
+    """แปลงก้อนของเซิร์ฟเวอร์. หมวดไหนเพี้ยน ทิ้งเฉพาะหมวดนั้น. raise ValueError ถ้าใช้ไม่ได้ทั้งก้อน."""
+    obj = json.loads(raw)
+    if not isinstance(obj, dict) or not isinstance(obj.get("types"), dict):
+        raise ValueError("price feed: expected an object with types")
+    fetched_at = obj.get("fetchedAt")
+    if isinstance(fetched_at, bool) or not isinstance(fetched_at, (int, float)):
+        raise ValueError("price feed: no fetchedAt")
+    parts: dict[str, dict[str, PriceEntry]] = {}
+    for kind in ALL_TYPES:
+        try:
+            parts[kind] = _parse_type(kind, obj["types"][kind]["data"])
+        except KeyError:
+            continue
+        except (TypeError, ValueError, AttributeError) as exc:
+            print(f"[prices] {kind}: {exc!r}")
+    # นับอายุด้วยนาฬิกาของเซิร์ฟเวอร์ แล้วค่อยแปลงเป็นเวลาของเครื่องนี้ (นาฬิกาผู้ใช้อาจเพี้ยน)
+    return PriceFeed(time.time() - max(0.0, server_now - fetched_at), parts)
+
+
+def _parse_type(kind: str, data: dict) -> dict[str, PriceEntry]:
+    if kind in UNIQUE_TYPES:
+        return parse_item_response(data)
+    prices = parse_response(data)
+    if kind in SINGLE_TYPES:
         return prices
     return {key: replace(entry, stackable=True) for key, entry in prices.items()}
 
 
 def fetch_league_index(timeout: float = 10.0) -> LeagueIndex:
-    """ดึงรายชื่อลีก (เล่นอยู่ + จบแล้ว) จาก poe.ninja. ทุกความผิดพลาด -> PriceFetchError.
-
-    ต้องห่อทุกแบบ (เน็ตหลุดกลางทาง, ได้หน้า HTML แทน JSON ฯลฯ) ไม่ใช่แค่ HTTP/URL error —
-    ผู้เรียกรันบน background thread ตอนเปิดโปรแกรม ถ้ามี exception หลุดไป thread จะตาย
-    แล้วสถานะบนจอค้างที่ "กำลังดึงราคาครั้งแรก…" ตลอด (บั๊กของ v0.1.8).
-    """
-    req = urllib.request.Request(LEAGUES_URL, headers=_HEADERS)
+    """รายชื่อลีก (เล่นอยู่ + จบแล้ว) จากเซิร์ฟเวอร์ราคา. ทุกความผิดพลาด -> PriceFetchError."""
+    raw, _ = _get("/v1/leagues.json", timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-        return parse_index_state(raw)
-    except urllib.error.HTTPError as exc:
-        raise PriceFetchError(f"leagues: HTTP {exc.code}") from exc
-    except (OSError, ValueError, http.client.HTTPException) as exc:
+        return parse_league_index(raw)
+    except ValueError as exc:
         raise PriceFetchError(f"leagues: {exc!r}") from exc
 
 
-def parse_response(raw: str) -> dict[str, PriceEntry]:
-    """แปลง JSON string -> {key -> PriceEntry}. แยกออกมาเป็นฟังก์ชันบริสุทธิ์
-    เพื่อทดสอบได้แบบ offline โดยไม่ต้องยิงเน็ต."""
+def parse_response(raw: str | dict) -> dict[str, PriceEntry]:
+    """แปลงคำตอบของ poe.ninja (JSON string หรือที่ parse แล้ว) -> {key -> PriceEntry}."""
     result: dict[str, PriceEntry] = {}
-    obj = json.loads(raw)
+    obj = json.loads(raw) if isinstance(raw, str) else raw
 
     # id -> ชื่อแสดงผล
     name_map: dict[str, str] = {}
-    icons: dict[str, str | None] = {}
     for item in obj.get("items") or []:
         item_id = item.get("id")
         name = item.get("name")
         if item_id is not None and name is not None:
             name_map[item_id] = name
-            icons[item_id] = item.get("image")
 
     to_entry = _entry_converter(obj.get("core") or {})
     for line in obj.get("lines") or []:
@@ -146,34 +200,33 @@ def parse_response(raw: str) -> dict[str, PriceEntry]:
         key = normalize(name_map[line_id])
         if not key:
             continue
-        result[key] = to_entry(line.get("primaryValue"), icons[line_id])
+        result[key] = replace(to_entry(line.get("primaryValue"), icon_url(key)), trend=_trend(line))
 
     return result
 
 
-def parse_item_response(raw: str) -> dict[str, PriceEntry]:
+def parse_item_response(raw: str | dict) -> dict[str, PriceEntry]:
     """แปลง JSON ของ stash item overview (ยูนีค/แท็บเล็ต) -> {key -> PriceEntry}.
 
     ชื่อเดียวกันมีได้หลายบรรทัด (ฐานต่าง / Runemastered / corrupted / Normal-Magic-Rare)
     แต่ OCR อ่านได้แค่ชื่อ — เลือกบรรทัดที่น่าจะเป็นชิ้นที่ผู้เล่นถืออยู่ที่สุด:
     ไม่ corrupted ก่อน, มีราคาก่อน, แล้วขายกันเยอะสุด (listingCount).
     """
-    obj = json.loads(raw)
+    obj = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(obj, dict):
         raise ValueError("item overview ไม่ใช่ JSON object")
     to_entry = _entry_converter(obj.get("core") or {})
 
-    best: dict[str, tuple[tuple, object, str | None]] = {}
+    best: dict[str, tuple[tuple, dict]] = {}
     for line in obj.get("lines") or []:
         if not isinstance(line, dict):
             continue
         key = normalize(line.get("name") or "")
         if not key:
             continue
-        value = line.get("primaryValue")
         rank = (
             not line.get("corrupted", False),
-            value is not None,
+            line.get("primaryValue") is not None,
             line.get("listingCount") or 0,
         )
         # ราคาตามชื่ออย่างเดียว (OCR) + ราคาแยกตามฐาน (Ctrl+C รู้ฐาน) — เลือกแบบเดียวกัน
@@ -183,9 +236,17 @@ def parse_item_response(raw: str) -> dict[str, PriceEntry]:
             keys.append(variant_key(key, base))
         for k in keys:
             if k not in best or rank > best[k][0]:
-                best[k] = (rank, value, line.get("icon"))
+                best[k] = (rank, line)
 
-    return {key: to_entry(value, icon) for key, (_, value, icon) in best.items()}
+    return {key: replace(to_entry(line.get("primaryValue"), line.get("icon")),
+                         listings=line.get("listingCount"), trend=_trend(line))
+            for key, (_, line) in best.items()}
+
+
+def _trend(line: dict) -> tuple[float, ...]:
+    """กราฟเล็ก 7 วันของ poe.ninja (ยูนีคใช้ชื่อ sparkLine, ของแลกเปลี่ยนใช้ sparkline). วันที่ไม่มีข้อมูลข้ามไป."""
+    line = line.get("sparkLine") or line.get("sparkline") or {}
+    return tuple(float(n) for n in line.get("data") or () if isinstance(n, (int, float)))
 
 
 # ตัวคั่นของ key ราคาแยกตามฐาน ("ชื่อ|ฐาน"). normalize() ลบ "|" ทิ้งเสมอ จึงไม่มีทาง

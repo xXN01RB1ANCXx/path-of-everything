@@ -3,10 +3,11 @@
 ผูกทุกชิ้นเข้าด้วยกัน:
   - PriceRepository  : ดึง/รีเฟรชราคาเบื้องหลัง
   - HotkeyListener   : F9 แสดง/ซ่อนราคา, F7 จำรูปในตาราง, F6 สลับหน่วยเงิน, F8 ตั้งค่า,
-                       F10 ค้นตลาด, Ctrl+Alt+Q ออก
+                       F10 เช็คไอเทม, Ctrl+Alt+Q ออก
   - one-shot scan    : กด F5 = จับภาพ -> OCR -> จับคู่ราคา "ครั้งเดียว" แล้วค้างไว้ (ไม่วน = ไม่กะพริบ)
   - จำรูป (icon_scan)  : กด F7 = จับภาพ -> จำไอคอนในช่อง Ritual/กระเป๋า/stash -> ราคาในแต่ละช่อง
-  - ค้นตลาด (trade_window) : กด F10 หลัง Ctrl+C = เลือกม็อด แล้วเปิดเว็บเทรดในเบราว์เซอร์ของผู้ใช้
+  - เช็คไอเทม (trade_window) : ผู้เล่นกด Ctrl+C บนไอเทม = หน้าต่างราคา/ม็อดเด้งขึ้น (F10 เปิดซ้ำ)
+                       กดปุ่มในนั้นเอง = เปิดเว็บเทรดในเบราว์เซอร์ของผู้ใช้
   - Overlay (Tk)     : วาดราคาข้างขวาของแต่ละชิ้น
   - TrayIcon         : ไอคอนข้างนาฬิกา บอกว่าโปรแกรมเปิดอยู่ (คลิก = ตั้งค่า, คลิกขวา = เมนู)
 
@@ -14,7 +15,7 @@ threading: Tk อยู่ main thread เท่านั้น. hotkey/worker t
 ผ่าน queue ที่ Tk คอยอ่านด้วย root.after — กัน race และไม่แตะ Tk ข้าม thread.
 
 ความปลอดภัย: โปรแกรมแค่จับ "ภาพหน้าจอ" + อ่าน clipboard หลังผู้เล่นกด Ctrl+C เอง +
-คุยกับ poe.ninja ผ่าน HTTPS (และเว็บเทรด GGG เฉพาะเมื่อผู้ใช้เปิดเอง).
+ขอราคาจากเซิร์ฟเวอร์ของโปรแกรมผ่าน HTTPS (ไม่ต่อ poe.ninja เอง). เว็บเทรดของ GGG โปรแกรมไม่ต่อเอง ผู้ใช้กดเปิดในเบราว์เซอร์.
 ไม่อ่าน/เขียนหน่วยความจำเกม ไม่ยิงคีย์/คลิกเข้าเกม ไม่ดักแพ็กเก็ต. ดู SECURITY.md
 """
 
@@ -23,8 +24,9 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from dataclasses import replace
 
-from . import art
+from . import __version__, art
 from .config import AppConfig, DISPLAY_NAME, config_path
 from .hotkeys import MOD_ALT, MOD_CONTROL, HotkeyListener, key_name_to_vk
 from . import lang
@@ -60,8 +62,9 @@ def _switched_text(old: str, new: str) -> str:
 class App:
     _icon_time: float | None = None  # เวลาของราคาที่ใช้กับ _icon_rows
     _last_item = None                # (ไอเทม, ข้อความ) ที่ก๊อปล่าสุด ไว้ค้นตลาด — อยู่ในหน่วยความจำเท่านั้น ไม่ log
-    _market_win = None               # หน้าต่างค้นตลาดที่เปิดอยู่
+    _market_win = None               # หน้าต่างเช็คไอเทมล่าสุด (อาจซ่อนอยู่ F10 เรียกกลับได้)
     _tray: TrayIcon | None = None
+    _rumours = False                 # ผล F9 ที่โชว์อยู่มีตารางข่าวลือไหม
     _watching = False                # เคยถามสถานะปุ่มเมาส์ตั้งแต่ป้ายชุดนี้ขึ้นแล้วไหม
 
     def __init__(self, config: AppConfig) -> None:
@@ -86,7 +89,7 @@ class App:
         self._icon_store = None      # IconStore (สร้างตอนกดปุ่มจำรูป, ทิ้งเมื่อไม่ได้ใช้สักพัก)
         self._icon_timer = None      # after-id ของการทิ้ง _icon_store
         self._status_timer = None    # after-id ของการซ่อนข้อความสถานะ
-        self._leagues: list[str] | None = None  # รายชื่อลีกจาก poe.ninja (None = ยังดึงไม่ได้ -> ใช้ fallback)
+        self._leagues: list[str] | None = None  # รายชื่อลีกจากเซิร์ฟเวอร์ราคา (None = ยังดึงไม่ได้ -> ใช้ fallback)
         # โหมด Ctrl+C: เลขลำดับ clipboard ล่าสุด (None = ยังไม่เริ่ม -> ไม่ตีราคาของที่ค้างอยู่ก่อนเปิด)
         self._clip_seq: int | None = None
         self._popup: dict | None = None   # ป้ายราคาของชิ้นที่ก๊อปล่าสุด {quote, pos}
@@ -112,9 +115,9 @@ class App:
 
     def _tray_text(self) -> tuple[str, list]:
         """(ข้อความตอนชี้, เมนู) ของไอคอนข้างนาฬิกา ตามภาษาปัจจุบัน."""
-        tip = tr("เปิดอยู่\nคลิก = ตั้งค่า · คลิกขวา = เมนู", "running\nClick = settings · right-click = menu")
-        return f"{DISPLAY_NAME} — {tip}", [
+        return f"{DISPLAY_NAME} v{__version__}", [
             (tr("ตั้งค่า / วิธีใช้งาน", "Settings / Help"), lambda: self.queue.put(("settings", None))),
+            (lang.switch_label(), lambda: self.queue.put(("language", None))),
             (tr("ปิดโปรแกรม", "Quit"), lambda: self.queue.put(("quit", None))),
         ]
 
@@ -133,11 +136,11 @@ class App:
         self.overlay.root.mainloop()
 
     def _initial_fetch(self) -> None:
-        """เช็คลีก (ย้ายให้ถ้าลีกเดิมจบแล้ว) -> ดึงราคาครั้งแรก + ตั้ง auto-refresh ตามรอบใน config.
+        """เช็คลีก (ย้ายให้ถ้าลีกเดิมจบแล้ว) -> ดึงราคาครั้งแรก + เริ่ม auto-refresh.
         ต้องโพสต์สถานะสุดท้ายเสมอ ไม่งั้นจอค้างที่ "กำลังดึงราคาครั้งแรก…"."""
         switched_from = self._sync_leagues()
         try:
-            self.repo.start_auto_refresh(self.config.refresh_minutes * 60)
+            self.repo.refresh()
         except Exception as exc:
             print(f"[initial fetch] {exc!r}")
         self._no_prices = self.repo.item_count == 0
@@ -145,6 +148,7 @@ class App:
 
     def _on_prices(self, _snapshot) -> None:
         """รอบก่อนดึงไม่ได้ แล้วลองใหม่เองจนได้ -> เปลี่ยนสถานะบนจอ (รันบน background thread)."""
+        self.queue.put(("prices", None))
         if self._no_prices and self.repo.item_count > 0:
             self._no_prices = False
             self.queue.put(("status", self._ready_text(None)))
@@ -282,6 +286,8 @@ class App:
             self._cycle_currency()
         elif action == "settings":
             self._open_settings()
+        elif action == "language":
+            self._set_language(payload or lang.other())
         elif action == "market":
             self._open_market()
         elif action == "quit":
@@ -291,6 +297,7 @@ class App:
             self._busy = False
             self._popup = None
             self._icon_rows = None
+            self._watching = False
             self._last_rows = payload
             self._render_rows()
             self._showing = True
@@ -304,12 +311,15 @@ class App:
             win = self._settings_win
             if win is not None and win.winfo_exists():
                 win.refresh_done(text, ok)
+        elif action == "prices":
+            self._price_card()
         elif action == "leagues":
             self._leagues = payload
         elif action == "league_switched":
             old, new = payload
             if self._showing:
                 self._hide_all()  # ราคาที่โชว์อยู่เป็นของลีกเก่า
+            self._close_card()
             if self.config.league == old:  # ผู้ใช้ไม่ได้เปลี่ยนลีกเองระหว่างนั้น
                 self.config.league = new
                 self._save_config()
@@ -388,8 +398,12 @@ class App:
 
     def _drop_stale_labels(self) -> None:
         """ผู้เล่นคลิก/กด Esc แล้วป้ายเดิมอาจไม่ตรงกับของบนจอ (สุ่มของใหม่ ปิดหน้าต่าง) -> เก็บป้าย.
-        ถามแค่สถานะปุ่มเมาส์ซ้ายกับ Esc และเฉพาะตอนมีป้ายอยู่ ไม่จับภาพหน้าจอซ้ำ."""
-        if self._popup is None and self._icon_rows is None:
+        หน้าต่างเช็คไอเทมซ่อนด้วยกติกาเดียวกัน (คลิกในตัวมันเองไม่นับ).
+        ถามแค่สถานะปุ่มเมาส์ซ้ายกับ Esc และเฉพาะตอนมีป้าย/หน้าต่างอยู่ ไม่จับภาพหน้าจอซ้ำ."""
+        card = self._card()
+        if card is not None and not card.winfo_viewable():
+            card = None
+        if not self._showing and card is None:
             self._watching = False
             return
         from .capture import game_in_foreground
@@ -401,13 +415,21 @@ class App:
             return
         if not (clicked or escaped) or not game_in_foreground():
             return
-        if clicked and not escaped and self._popup is None and self._keeps_labels(*self.overlay.local(*cursor_pos())):
+        if card is not None and (escaped or not card.covers(*cursor_pos())):
+            card.withdraw()  # ไม่ทำลาย: ปุ่ม F10 เรียกกลับมาได้ พร้อมค่าที่แก้ไว้
+        if not self._showing or (
+                clicked and not escaped and self._keeps_labels(*self.overlay.local(*cursor_pos()))):
             return
         self._hide_all()
 
     def _keeps_labels(self, x: float, y: float) -> bool:
-        """คลิกในช่องของ (เลือก/จอง) หรือปุ่มจองของ Ritual ไม่ได้เปลี่ยนชุดของ -> ป้ายยังใช้ได้.
-        ปุ่มนาฬิกาทรายอยู่เหนือตาราง ช่องที่ 10-11 จากซ้าย (วัดจากหน้าต่าง Favours จริง)."""
+        """คลิกนี้ไม่ทำให้ป้ายเก่า -> ป้ายยังใช้ได้.
+        F7: คลิกในช่องของ (เลือก/จอง) หรือปุ่มจองของ Ritual ไม่ได้เปลี่ยนชุดของ
+        ปุ่มนาฬิกาทรายอยู่เหนือตาราง ช่องที่ 10-11 จากซ้าย (วัดจากหน้าต่าง Favours จริง).
+        F9: เก็บทุกคลิก เพราะคลิกแถวรางวัล Runeshape = เลือกแล้วหน้าต่างปิดทันที
+        ยกเว้นตารางข่าวลือ ที่ต้องอ่านต่อระหว่างคลิกเลือกแมพ."""
+        if self._icon_rows is None:
+            return self._popup is None and self._rumours
         for left, top, width, height in {r.area for r in self._icon_rows if r.area is not None}:
             cell = width / 12
             if left <= x < left + width and top <= y < top + height:
@@ -424,7 +446,7 @@ class App:
         from .clipboard import cursor_pos
 
         x, y = self.overlay.local(*cursor_pos())
-        item = next((r for r in self._icon_rows if r.x <= x < r.x + r.w and r.y <= y < r.y + r.h), None)
+        item = next((r for r in self._icon_rows if r.under(x, y)), None)
         covered = (False, False)
         if item is not None:
             cell = item.area[2] / 12 if item.area is not None else item.w
@@ -453,18 +475,27 @@ class App:
         cur = self.config.currency if self.config.currency in _CURRENCIES else "divine"
         self.config.currency = _CURRENCIES[(_CURRENCIES.index(cur) + 1) % len(_CURRENCIES)]
         self._save_config()
+        self._redraw()
+        self._price_card()
+        self._status(tr(f"หน่วยเงิน: {self.config.currency} — {self.config.currency_key} สลับ",
+                        f"Currency: {self.config.currency} — {self.config.currency_key} switches"))
+
+    def _redraw(self) -> bool:
+        """วาดป้ายที่โชว์อยู่ใหม่จากผลเดิม (หน่วยเงิน/ภาษาเปลี่ยน) ไม่ต้องสแกนใหม่. False = ไม่มีป้ายโชว์อยู่."""
         if self._popup is not None:
             self._render_popup()
         elif self._icon_rows is not None:
             self._render_icons()
         elif self._showing and self._last_rows is not None:
-            self._render_rows()  # วาดใหม่จากผลเดิม ไม่ต้องสแกนใหม่
-        self._status(tr(f"หน่วยเงิน: {self.config.currency} — {self.config.currency_key} สลับ",
-                        f"Currency: {self.config.currency} — {self.config.currency_key} switches"))
+            self._render_rows()
+        else:
+            return False
+        return True
 
     # ---- settings ----------------------------------------------------------
 
-    def _open_settings(self) -> None:
+    def _open_settings(self, draft: dict | None = None) -> None:
+        """draft = ค่าที่แก้ค้างไว้แต่ยังไม่บันทึก (ตอนสลับภาษา) ให้โชว์แทนค่าจริง."""
         from .settings import open_settings
 
         win = self._settings_win
@@ -472,9 +503,11 @@ class App:
             win.lift()
             win.focus_force()
             return
-        self._settings_win = open_settings(self.overlay.root, self.config, self._apply_settings,
-                      self._refresh_now, lambda: self.queue.put(("quit", None)),
-                      leagues=self._leagues)
+        self._settings_win = open_settings(
+            self.overlay.root, replace(self.config, **(draft or {})), self._apply_settings,
+            self._refresh_now, lambda: self.queue.put(("quit", None)), leagues=self._leagues,
+            # ผ่าน queue: หน้านี้จะถูกปิดแล้วเปิดใหม่ ต้องรอให้ปุ่มที่กดทำงานจบก่อน
+            on_language=lambda code: self.queue.put(("language", code)))
 
     def _apply_settings(self, new: dict) -> None:
         c = self.config
@@ -494,14 +527,10 @@ class App:
         c.window_alpha = new["window_alpha"]
         c.text_scale = new["text_scale"]
         c.auto_hide = new["auto_hide"]
-        c.refresh_minutes = new["refresh_minutes"]
         c.clipboard_mode = new["clipboard_mode"]
-        if new["language"] != c.language:
-            c.language = new["language"]
-            self._use_language()
+        c.card_on_copy = new["card_on_copy"]
         self._save_config()
 
-        self.repo.set_refresh_interval(c.refresh_minutes * 60)
         self.overlay.set_alpha(c.window_alpha)
         self.overlay.set_text_scale(c.text_scale)
         if keys_changed:
@@ -509,26 +538,42 @@ class App:
         if league_changed:
             self.repo.league = c.league
             self._hide_all()  # ราคาที่โชว์อยู่เป็นของลีกเก่า
+            self._close_card()
             self._refresh_now()
-        elif self._popup is not None:
-            self._render_popup()
-        elif self._icon_rows is not None:
-            self._render_icons()
-        elif self._showing and self._last_rows is not None:
-            self._render_rows()  # อัปเดตหน่วยเงินที่อาจเปลี่ยน
-        else:
+            return
+        self._price_card()
+        if not self._redraw():  # วาดใหม่เพราะหน่วยเงินอาจเปลี่ยน
             self._status(tr(f"บันทึกการตั้งค่าแล้ว ({c.currency})", f"Settings saved ({c.currency})"))
 
+    def _set_language(self, code: str) -> None:
+        """เปลี่ยนภาษาทันที + จำไว้ ไม่ต้องกดบันทึก. หน้าตั้งค่าเปิดอยู่ = เปิดใหม่ที่เดิมโดยค่าที่แก้ค้างไว้ไม่หาย."""
+        if code == self.config.language:
+            return
+        self.config.language = code
+        self._use_language()
+        if not self._redraw():
+            self._status(tr("เปลี่ยนเป็นภาษาไทยแล้ว", "Language changed to English"))
+        self._save_config()
+        win = self._settings_win
+        if win is not None and win.winfo_exists():
+            from . import theme
+
+            draft, place = win.values(), win.geometry()
+            self._settings_win = None
+            self._open_settings(draft)
+            self._settings_win.geometry(place[place.index("+"):])  # ที่เดิม แต่ขนาดตามข้อความภาษาใหม่
+            self._settings_win.update_idletasks()  # ย้ายเดี๋ยวนี้ ไม่งั้นเหตุการณ์ตอนเปิดที่ค้างคิวทับตำแหน่งนี้
+            self.overlay.root.after(theme.SHOW_MS + 20, win.destroy)  # หน้าใหม่โชว์ก่อน จอจึงไม่วูบ
+
     def _use_language(self) -> None:
-        """เปลี่ยนภาษาของส่วนที่เปิดค้างอยู่: ไอคอนข้างนาฬิกา กับหน้าต่างค้นตลาด (ปิด เปิดใหม่ได้ภาษาใหม่)."""
+        """เปลี่ยนภาษาของส่วนที่เปิดค้างอยู่: ไอคอนข้างนาฬิกา กับหน้าต่างเช็คไอเทม (ปิด เปิดใหม่ได้ภาษาใหม่)."""
         lang.use(self.config.language)
         if self._tray is not None:
             self._tray.relabel(*self._tray_text())
-        if self._market_win is not None and self._market_win.winfo_exists():
-            self._market_win.destroy()
+        self._close_card()
 
     def _refresh_now(self) -> None:
-        """ดึงราคาใหม่จาก poe.ninja ทันที (ไม่ต้องรอรอบถัดไป). เรียกจากปุ่มใน Settings."""
+        """เอาราคาชุดล่าสุดจากเซิร์ฟเวอร์ทันที (ไม่ต้องรอรอบถัดไป). เรียกจากปุ่มใน Settings."""
         self._status(tr(f"กำลังดึงราคาลีก {self.config.league} ใหม่…",
                         f"Fetching {self.config.league} prices…"))
         threading.Thread(target=self._refetch, daemon=True).start()
@@ -553,15 +598,15 @@ class App:
         if snap.item_count == 0:
             self._no_prices = True
             return self._ready_text(None)
+        at = time.strftime("%H:%M", time.localtime(snap.fetched_at))
         if snap.failed and len(snap.failed) == len(self.repo.types):
-            at = time.strftime("%H:%M", time.localtime(snap.fetched_at))
             return tr(f"⚠ ดึงราคาใหม่ไม่ได้ (เช็คเน็ต) — ใช้ราคาเดิมเมื่อ {at} ไปก่อน จะลองใหม่ให้เอง",
                       f"⚠ Could not refresh (check internet) — using the prices from {at}, will retry by itself")
         failed, n, league, key = len(snap.failed), snap.item_count, self.repo.league, self.config.toggle_key
-        partial = tr(f" · พลาด {failed} หมวด จะลองใหม่ให้เอง",
-                     f" · {failed} categories failed, will retry by itself") if failed else ""
-        return tr(f"ดึงราคาใหม่แล้ว ({n} รายการ, ลีก {league}){partial} — {key} แสดงราคา",
-                  f"Prices refreshed ({n} items, league {league}){partial} — {key} shows prices")
+        partial = tr(f" · ขาด {failed} หมวด ใช้ราคาเดิมไปก่อน",
+                     f" · {failed} categories missing, keeping their last prices") if failed else ""
+        return tr(f"ได้ราคาล่าสุดแล้ว ({n} รายการ ณ {at}, ลีก {league}){partial} — {key} แสดงราคา",
+                  f"Latest prices loaded ({n} items as of {at}, league {league}){partial} — {key} shows prices")
 
     # ---- โหมด Ctrl+C (รันบน Tk thread) -------------------------------------
 
@@ -589,7 +634,6 @@ class App:
     def _on_clipboard(self) -> None:
         import tkinter as tk
 
-        from .clip_price import ClipQuote, quote_item
         from .clipboard import cursor_pos
         from .item_text import parse_item_text
         from .trade_link import searchable
@@ -602,16 +646,30 @@ class App:
         if item is None:
             return  # ไม่ใช่ไอเทมจากเกม -> ทิ้งทันที ไม่เก็บ ไม่ log
         self._last_item = (item, text)
-        snap = self.repo.snapshot
-        if snap.item_count == 0:
-            quote = ClipQuote(item.name, None, note=tr("ยังดึงราคาไม่เสร็จ", "prices still loading"))
-        else:
-            quote = quote_item(snap, item)
+        if self.config.card_on_copy and searchable(item) and item.rarity != "Normal":
+            self._hide_all()  # ป้ายของชิ้นก่อน
+            card = self._card()
+            # ก๊อปชิ้นเดิมซ้ำตอนหน้าต่างยังโชว์อยู่ = ปล่อยไว้ ค่าที่แก้ไว้ไม่หาย
+            if card is None or card.key != text or not card.winfo_viewable():
+                self._open_card(item, text, focus=False)
+            key = self.config.market_key
+            self._status(tr(f"Ctrl+C: {item.name} — คลิกในเกมหรือกด Esc = ซ่อน · {key} เรียกกลับ",
+                            f"Ctrl+C: {item.name} — click in the game or press Esc to hide · {key} brings it back"))
+            return
+        quote = self._quote(item)
         self._follow_game()
         self._popup = {"quote": quote, "pos": self.overlay.local(*cursor_pos()),
                        "market": searchable(item),
                        "rolled": searchable(item) and item.rarity in ("Rare", "Magic")}
         self._render_popup()
+
+    def _quote(self, item):
+        from .clip_price import ClipQuote, quote_item
+
+        snap = self.repo.snapshot
+        if snap.item_count == 0:
+            return ClipQuote(item.name, None, note=tr("ยังดึงราคาไม่เสร็จ", "prices still loading"))
+        return quote_item(snap, item)
 
     def _render_popup(self) -> None:
         from .clip_price import fmt_price
@@ -634,13 +692,13 @@ class App:
         self._showing = True
         self._last_rows = None
         self._icon_rows = None
-        market = f" · {self.config.market_key} {tr('ค้นตลาด', 'market search')}" if popup.get("market") else ""
+        market = f" · {self.config.market_key} {tr('เช็คไอเทม', 'item check')}" if popup.get("market") else ""
         self._status(f"Ctrl+C: {q.title} — {self.config.toggle_key} {tr('ซ่อน', 'hides')}{market}")
         # ป้ายไม่ควรค้างบังจอตอนเล่น — ซ่อนเองเสมอ ไม่ขึ้นกับ auto_hide ของ F9/F7
         self._hide_after(_POPUP_SECONDS)
 
     def _open_market(self) -> None:
-        """ปุ่มค้นตลาด: เปิดหน้าต่างเลือกม็อดของชิ้นที่ก๊อปล่าสุด. โปรแกรมไม่ต่อเว็บเทรดเอง."""
+        """ปุ่มเช็คไอเทม: เปิดหน้าต่างของชิ้นที่ก๊อปล่าสุด (ซ่อนอยู่ = เรียกกลับ)."""
         from .trade_link import searchable
 
         c = self.config
@@ -656,17 +714,44 @@ class App:
                 f"{item.name}: ค้นตลาดแบบเลือกม็อดไม่ได้ — ใช้ได้กับ unique / rare / magic ที่ identify แล้ว",
                 f"{item.name}: cannot be searched by mods — works with identified unique / rare / magic items"))
             return
+        win = self._card()
+        if win is not None and win.key == text and win.league == c.league:
+            self._watching = False  # การกดที่ค้างมาจากตอนซ่อนอยู่ ไม่นับ
+            win.raise_up()
+            return
+        self._open_card(item, text)
+
+    def _card(self):
+        """หน้าต่างเช็คไอเทมที่ยังไม่ถูกปิด (อาจซ่อนอยู่) หรือ None."""
         win = self._market_win
-        if win is not None and win.winfo_exists():
-            if win.key == text and win.league == c.league:
-                win.raise_up()
-                return
-            win.destroy()
+        return win if win is not None and win.winfo_exists() else None
+
+    def _open_card(self, item, text: str, focus: bool = True) -> None:
+        """เปิดหน้าต่างเช็คไอเทม. เด้งเองหลัง Ctrl+C = focus=False แป้นพิมพ์ยังอยู่กับเกม.
+        โปรแกรมไม่ต่อเว็บเทรดเอง — ปุ่มในหน้าต่างส่งลิงก์ให้เบราว์เซอร์ของผู้ใช้."""
         from .clipboard import cursor_pos
         from .trade_window import open_trade_window
 
-        self._market_win = open_trade_window(self.overlay.root, item, text, c.league, self._open_link,
-                                             cursor_pos(), self._follow_game())
+        old = self._market_win
+        self._close_card()
+        self._watching = False
+        self._market_win = open_trade_window(
+            self.overlay.root, item, text, self.config.league, self._open_link, cursor_pos(), self._follow_game(),
+            price=self._card_price(item), listing=old.listing if old is not None else None, focus=focus)
+
+    def _card_price(self, item) -> tuple:
+        return self._quote(item), self.config.currency, self.repo.snapshot.fetched_at
+
+    def _price_card(self) -> None:
+        """ราคามาใหม่ หรือเปลี่ยนหน่วยเงิน -> แก้ตัวเลขในหน้าต่างเช็คไอเทม."""
+        win = self._card()
+        if win is not None:
+            win.show_price(*self._card_price(win.item))
+
+    def _close_card(self) -> None:
+        win = self._card()
+        if win is not None:
+            win.destroy()
 
     def _open_link(self, url: str) -> bool:
         import webbrowser
@@ -699,7 +784,7 @@ class App:
             self.queue.put(("status", tr(f"สแกนพลาด: {exc}", f"Scan failed: {exc}")))
 
     def _icon_scan_once(self, monitor) -> None:
-        """จำรูปทั้งจอครั้งเดียว. ครั้งแรกสุดต้องโหลดรูปไอคอนก่อน (~12 MB, เก็บไว้ในเครื่อง)."""
+        """จำรูปทั้งจอครั้งเดียว. ครั้งแรกสุดต้องโหลดรูปไอคอนก่อน (เก็บไว้ในเครื่อง)."""
         try:
             import os
 
@@ -845,6 +930,7 @@ class App:
         items = self._rows_to_items(self._last_rows, None, self.config.currency)
         self.overlay.render(items)
         rumours = self._find_rumours(self._last_rows)
+        self._rumours = bool(rumours)
         if rumours:
             top = min(line.bbox[1] for _, line in rumours)
             right = max(line.bbox[0] + line.bbox[2] for _, line in rumours)
@@ -881,7 +967,7 @@ class App:
             bx, by, bw, bh = r.line.bbox
             x = off_x + bx + bw + 8       # ชิดขวาของชื่อชิ้นนั้น
             y = off_y + by + bh / 2
-            # ของพิเศษ/มุกปั่น ๆ (เช่น Random Currency -> กระจก, Unique -> Mageblood)
+            # ของที่ชื่อกว้างเกินจะมีราคา (เช่น Random Currency -> กระจก, Unique Belt -> ?)
             # เช็คก่อนราคาปกติ เพราะชื่อพวกนี้ไม่มีใน poe.ninja อยู่แล้ว
             special = match_special(r.line.text)
             if special is not None:
@@ -894,9 +980,9 @@ class App:
                     items.append(OverlayItem(x, y, "?", color=art.UNKNOWN))
                     continue
                 value = r.total(unit)
-                qty = f"{r.quantity}x " if r.quantity > 1 else ""
-                # text = ตัวเลขล้วน, unit = ไว้ให้ overlay เลือกไอคอน (ไม่โชว์เป็นตัวอักษร)
-                items.append(OverlayItem(x, y, f"{qty}{fmt_price(value)}", unit=unit))
+                # text = ราคารวมทั้งกองล้วน ๆ (ไม่ใส่ "3x" นำหน้า เดี๋ยวเข้าใจว่าต้องคูณเอง),
+                # unit = ไว้ให้ overlay เลือกไอคอน (ไม่โชว์เป็นตัวอักษร)
+                items.append(OverlayItem(x, y, fmt_price(value), unit=unit))
             elif r.result.is_gem:
                 items.append(OverlayItem(x, y, "?", color=art.UNKNOWN))
         return items

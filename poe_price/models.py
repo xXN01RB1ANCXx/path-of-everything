@@ -25,6 +25,9 @@ class PriceEntry:
     chaos_value: float = 0.0
     has_market_data: bool = True
     icon: str | None = None  # ลิงก์รูปไอคอน (ใช้กับโหมดจำรูป) — แค่เก็บลิงก์ ไม่ได้โหลด
+    # ความน่าเชื่อถือของราคา (ยูนีคเท่านั้นที่ poe.ninja บอกจำนวน) — ใช้ในหน้าต่างเช็คไอเทม
+    listings: int | None = None        # จำนวนรายการขายที่ poe.ninja เห็น
+    trend: tuple[float, ...] = ()      # ราคา 7 วัน เป็น % เทียบวันแรก (ตัวท้าย = ตอนนี้)
     stackable: bool = False  # ซ้อนเป็นกองได้ = เกมเขียนเลขจำนวนไว้มุมซ้ายบนของช่องเสมอ (แม้มีชิ้นเดียว)
 
 

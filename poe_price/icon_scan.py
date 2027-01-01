@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from .capture import Capture
 from .clip_price import entry_value
-from .icon_match import CELL, CELL_PER_HEIGHT, CELL_SCALES, IconLibrary, IconTemplate, find_grids, match_grid
+from .icon_match import CELL, CELL_PER_HEIGHT, CELL_SCALES, MIN_SCORE, IconLibrary, IconTemplate, find_grids, match_grid
 from .icon_text import read_count, read_tier
 from .models import PriceEntry, PriceSnapshot
 
@@ -31,6 +31,12 @@ class IconRow:
     reserved: bool = False      # ชิ้นที่กดจองไว้แล้วใน Ritual (มีกรอบ หรือถูกดูดสี)
     area: tuple[float, float, float, float] | None = None  # ตารางที่ของอยู่ (x, y, w, h บนจอ)
     picture: IconTemplate | None = None
+    spots: tuple[tuple[float, float], ...] = ()  # มุมของทุกช่องในกลุ่มที่จำไม่ได้ (กลุ่มเดียวมี ? ตัวเดียว)
+
+    def under(self, x: float, y: float) -> bool:
+        """จุดนี้อยู่บนของชิ้นนี้ไหม."""
+        return any(left <= x < left + self.w and top <= y < top + self.h
+                   for left, top in self.spots or ((self.x, self.y),))
 
     def price(self, unit: str) -> tuple[float, bool] | None:
         """(ราคาต่ำสุดที่เป็นไปได้, แน่ใจไหม). None = ไม่มีข้อมูลซื้อขาย.
@@ -82,16 +88,23 @@ def fix_tier(prices: dict[str, PriceEntry], tier: int | None) -> dict[str, Price
     return {name: entry for name, entry in prices.items() if family[name] == tier} or prices
 
 
-def _groups(cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """ช่องที่ติดกันนับเป็นกลุ่มเดียว -> ช่องแรก (บนสุด ซ้ายสุด) ของแต่ละกลุ่ม."""
+def doubtful(score: float, quantity: int | None, reserved: bool) -> bool:
+    """รูปคล้ายแบบก้ำกึ่ง แถมไม่เห็นเลขจำนวนที่ของซ้อนได้ต้องมี = ไม่เชื่อ. ในคลิปจริงครึ่งหนึ่งของหมวก/รองเท้า
+    ขึ้นราคา Breach Splinter (0.80) แบบนี้. ของที่จองไว้มีกรอบทับเลข จึงไม่นับ."""
+    return score < MIN_SCORE and quantity is None and not reserved
+
+
+def _groups(cells: list[tuple[int, int]]) -> list[list[tuple[int, int]]]:
+    """ช่องที่ติดกันนับเป็นกลุ่มเดียว. ตัวแรกของกลุ่ม = ช่องบนสุด ซ้ายสุด (ที่วาง ?)."""
     left, out = set(cells), []
     while left:
         stack = [min(left, key=lambda c: (c[1], c[0]))]
-        out.append(stack[0])
+        out.append([])
         while stack:
             i, j = stack.pop()
             if (i, j) in left:
                 left.remove((i, j))
+                out[-1].append((i, j))
                 stack += (i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)
     return out
 
@@ -171,6 +184,9 @@ def scan_icons(cap: Capture, library: IconLibrary, index: dict[str, dict[str, Pr
                 quantity: int | None = 1
                 if hit.w == hit.h == CELL and any(e.stackable for e in prices.values()):
                     quantity = read_count(source, x, y, cell)
+                    if doubtful(hit.score, quantity, reserved):
+                        missed.append((round((hit.x - grid.x) / grid.pitch_x), round((hit.y - grid.y) / grid.pitch_y)))
+                        continue
                     if not reserved:  # ตราของชิ้นที่จองบังตัวโรมัน
                         prices = fix_tier(prices, read_tier(source, x, y, cell))
                 rows.append(IconRow(left + x, top + y, hit.w / scale, hit.h / scale,
@@ -179,8 +195,8 @@ def scan_icons(cap: Capture, library: IconLibrary, index: dict[str, dict[str, Pr
             # ของที่จำไม่ได้: บอกไว้เฉพาะตารางหลัก (ในกระเป๋าเต็มไปด้วยของแรร์ที่ไม่มีราคาอยู่แล้ว)
             # และใน stash ด้วยเหตุผลเดียวกัน -> เหลือเฉพาะตารางสูงแบบ Ritual (10 แถว; กระเป๋า 5, stash 12)
             if 7 <= grid.rows < 12:
-                for i, j in _groups(missed):
-                    x, y = grid.cell(i, j)
-                    rows.append(IconRow(left + x / scale, top + y / scale, cell, cell, (), (), 0.0, area=box))
+                for group in _groups(missed):
+                    spots = tuple((left + x / scale, top + y / scale) for x, y in (grid.cell(*c) for c in group))
+                    rows.append(IconRow(*spots[0], cell, cell, (), (), 0.0, area=box, spots=spots))
         return len(grids), rows
     return 0, []

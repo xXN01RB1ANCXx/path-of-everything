@@ -34,11 +34,13 @@ CELL_SCALES = (1.0, 54.0 / 52.67)
 MIN_SCORE = 0.84        # ภาพจริง: ของที่ถูกได้ 0.89-0.99, ของที่ไม่มีในฐานราคาได้ไม่เกิน 0.80
 CLEAR_SCORE = 0.80      # ต่ำกว่า MIN_SCORE ได้ถึงเท่านี้ ถ้าทิ้งห่างตัวรองชัดเจน (CLEAR_GAP)
 CLEAR_GAP = 0.10
+WIDE_SURE = 0.90        # รอบค้นกว้างลองหลายตำแหน่งกว่า จึงบังเอิญคล้ายง่ายกว่า (ของจริงที่เคยทายผิดได้ถึง 0.865):
+                        # ต่ำกว่านี้ต้องทิ้งห่างตัวรอง CLEAR_GAP ด้วย
 TIE_MARGIN = 0.04       # ตัวรองห่างไม่ถึงเท่านี้ = แยกไม่ออก
 # ชิ้นที่เริ่มจากช่องที่ดูว่างต้องมั่นใจกว่าปกติ: ในจอสังเคราะห์ ส่วนหนึ่งของของชิ้นใหญ่ที่ไม่รู้จัก
 # หลุดมาเป็นของชิ้นเล็กได้คะแนนถึง 0.91 (ของจริงบนภาพจริงได้ 0.89-0.99)
 HIDDEN_MIN_SCORE = 0.93
-_TOP = 8                # จำนวนตัวที่ผ่านจากชั้นหยาบไปชั้นละเอียด
+_TOP = 16               # จำนวนตัวที่ผ่านจากชั้นหยาบไปชั้นละเอียด (8 เคยตัด omen ตัวที่ถูกทิ้ง แล้วตอบตัวที่คล้ายแทน)
 _COARSE_START = 0.45    # ชั้นหยาบก่อนเลื่อน: ต่ำกว่านี้ไม่มีทางใช่
 _COARSE_MIN = 0.6       # ชั้นหยาบหลังเลื่อน: ต่ำกว่านี้ไม่ส่งไปชั้นละเอียด
 _ALPHA_MIN = 76         # พิกเซลไอคอนที่ใสกว่านี้ไม่เอามาเทียบ
@@ -653,9 +655,11 @@ def _closer(patch: bytes, a: _Template, b: _Template) -> bool:
 
 
 def _match_at(view: _View, x: int, y: int, shape, sheet: _Sheet, backs,
-              framed: bool = False) -> tuple[float, tuple[str, ...]] | None:
+              framed: bool = False, wide: bool = False) -> tuple[float, tuple[str, ...]] | None:
     """(คะแนน, ไอคอนที่น่าจะใช่) ในตำแหน่งนี้; ได้หลายตัว = แยกไม่ออก. None = ไม่มีตัวไหนใช่.
-    ลองเลื่อน ±2 พิกเซล เพราะขอบตารางหลังย่อภาพไม่ลงพิกเซลพอดี. backs = สีพื้นหลังที่เป็นไปได้."""
+    ลองเลื่อน ±2 พิกเซล เพราะขอบตารางหลังย่อภาพไม่ลงพิกเซลพอดี. backs = สีพื้นหลังที่เป็นไปได้.
+    wide = ค้นทั่วกว่า (ช้ากว่า): คัดตัวเลือกจากทุกระยะเลื่อนรวมแนวเฉียง และชั้นละเอียดตามต่อได้
+    เมื่อจุดที่ดีที่สุดอยู่ขอบระยะค้น — รูปที่เหลื่อมเฉียง 2 พิกเซลหลุดจากการค้นแบบปกติ."""
     w, h = shape[0] * CELL, shape[1] * CELL
 
     def patches(step: int, offsets) -> dict[tuple[int, int], bytes]:
@@ -664,10 +668,12 @@ def _match_at(view: _View, x: int, y: int, shape, sheet: _Sheet, backs,
                 if (patch := view.patch(step, x + dx, y + dy, w, h)) is not None}
 
     # ชั้นหยาบ: ลองตรงกลางก่อนทั้งชุด แล้วเลื่อนเฉพาะตัวที่พอมีแวว
-    near = patches(CELL // COARSE, ((0, 0), (-2, 0), (2, 0), (0, -2), (0, 2)))
+    near = patches(CELL // COARSE, ((0, 0), (-2, 0), (2, 0), (0, -2), (0, 2))
+                   + (((-2, -2), (2, -2), (-2, 2), (2, 2)) if wide else ()))
     if not near:
         return None
-    rough = sheet.scores(next(iter(near.values())))
+    tried_at = list(near.values()) if wide else [next(iter(near.values()))]
+    rough = [max(s) for s in zip(*map(sheet.scores, tried_at))]
     pool = sorted((i for i, s in enumerate(rough) if s >= _COARSE_START),
                   key=rough.__getitem__, reverse=True)[:_TOP * 3]
     if not pool:
@@ -681,31 +687,41 @@ def _match_at(view: _View, x: int, y: int, shape, sheet: _Sheet, backs,
     best.sort(key=lambda b: b[0], reverse=True)
 
     strips: dict[tuple[int, int], tuple[_Strip, list[tuple[int, int]]]] = {}
-    out = []  # (คะแนน, key, แม่แบบ, ตำแหน่งที่เข้ากันที่สุด)
-    for s, (cx, cy), icon in best[:_TOP]:
-        if s < _COARSE_MIN:
-            break
+
+    def fine_best(template: _Template, cx: int, cy: int) -> tuple[float, tuple[int, int]]:
+        """(คะแนนชั้นละเอียดที่ดีที่สุด, ระยะเลื่อน) ในรัศมี 1 พิกเซลรอบ (cx, cy)."""
         if (cx, cy) not in strips:
             around = patches(CELL // FINE, [(cx + a, cy + b) for a in (-1, 0, 1) for b in (-1, 0, 1)])
             strips[cx, cy] = _Strip(list(around.values())), list(around)
         strip, offsets = strips[cx, cy]
+        scores = strip.scores(template)
+        s = max(scores)
+        return s, offsets[scores.index(s)]
+
+    out = []  # (คะแนน, key, แม่แบบ, ตำแหน่งที่เข้ากันที่สุด)
+    for s, (cx, cy), icon in best[:_TOP]:
+        if s < _COARSE_MIN:
+            break
         top, at, template = 0.0, (cx, cy), None
         # ของช่องเดียวลองสองแบบ: เลขจำนวนหลักเดียว / สองสามหลัก (เช่น 460) ซึ่งบังรูปกว้างกว่า
         for digits, bg in product((9, 18) if shape == (1, 1) else (9,), backs):
             tried = icon.fine(digits, framed).on(bg)
             if tried is None:
                 continue
-            scores = strip.scores(tried)
-            s = max(scores)
+            s, spot = fine_best(tried, cx, cy)
+            if wide and spot != (cx, cy):
+                s, spot = max((s, spot), fine_best(tried, *spot))
             if s > top:
-                top, at, template = s, offsets[scores.index(s)], tried
+                top, at, template = s, spot, tried
         if template is not None:
             out.append((top, icon.key, template, at))
     out.sort(key=lambda o: o[0], reverse=True)
     if not out:
         return None
     second = out[1][0] if len(out) > 1 else 0.0
-    if out[0][0] < MIN_SCORE and (out[0][0] < CLEAR_SCORE or out[0][0] - second < CLEAR_GAP):
+    # รอบกว้างเข้มกว่าหนึ่งขั้น: ไม่รู้จัก (?) ดีกว่าใส่ราคาผิด
+    sure, possible = (WIDE_SURE, MIN_SCORE) if wide else (MIN_SCORE, CLEAR_SCORE)
+    if out[0][0] < sure and (out[0][0] < possible or out[0][0] - second < CLEAR_GAP):
         return None
     top, key, template, at = out[0]
     rivals = [o for o in out[1:] if o[0] >= top - TIE_MARGIN]
@@ -749,7 +765,7 @@ def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: Icon
     hits: list[IconHit] = []
     taken: set[tuple[int, int]] = set()
 
-    def best_at(i: int, j: int) -> tuple[float, tuple[int, int], tuple[str, ...], bool] | None:
+    def best_at(i: int, j: int, wide: bool = False) -> tuple[float, tuple[int, int], tuple[str, ...], bool] | None:
         """(คะแนน, ขนาดช่อง, keys, ถูกดูดสี) ของชิ้นที่เข้ากันที่สุด โดยมีช่อง (i, j) เป็นมุมซ้ายบน."""
         x, y = grid.cell(i, j)
         best = None
@@ -766,7 +782,7 @@ def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: Icon
             for grey_art in ((False, True) if faded else (False,)):
                 match = _match_at(view, x, y, shape, library.sheet(shape, grey_art),
                                   (tinted[0], _FADED) if grey_art else (tinted[0],),
-                                  (i, j, *shape) in frames)
+                                  (i, j, *shape) in frames, wide)
                 if match is not None and (best is None or match[0] > best[0]):
                     best = (match[0], shape, match[1], grey_art)
         return best
@@ -782,6 +798,11 @@ def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: Icon
 
     for i, j in list(todo):
         if (i, j) in todo and (found := best_at(i, j)) is not None:  # ไม่อยู่ = ชิ้นก่อนครอบไปแล้ว
+            take(i, j, found)
+
+    # ช่องที่ยังจำไม่ได้ ค้นให้ทั่วขึ้นอีกรอบ: ตารางที่วัดเหลื่อมไปนิดเดียวทำให้ของบางชิ้นหลุดรอบแรก
+    for i, j in list(todo):
+        if (i, j) in todo and (found := best_at(i, j, wide=True)) is not None:
             take(i, j, found)
 
     # ของชิ้นใหญ่ที่รูปบังพื้นหลังช่องซ้ายบนมิด: ช่องนั้นดูว่าง จึงยังไม่เคยเป็นจุดเริ่ม.

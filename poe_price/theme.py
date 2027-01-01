@@ -1,6 +1,7 @@
 """ธีมดาร์คแฟนตาซีของทุกหน้าต่าง (ตั้งค่า / วิธีใช้งาน / ค้นตลาด): ม่วงดำ ทองเก่า ลายเส้นบาง.
 
-เรียก dress(win) ก่อนใส่ของลงหน้าต่าง และ darken_title(win) หลังจัดวางเสร็จ. ไม่เกี่ยวกับการทำงาน
+เรียก dress(win) ก่อนใส่ของลงหน้าต่าง แล้ว darken_title(win) กับ reveal(win) หลังจัดวางเสร็จ —
+dress ซ่อนหน้าต่างไว้ ลืม reveal = หน้าต่างมองไม่เห็นตลอด. ไม่เกี่ยวกับการทำงาน
 ของปุ่มหรือค่าใด ๆ — ธีมใช้ไม่ได้บางส่วน (Windows รุ่นเก่า) โปรแกรมต้องใช้ต่อได้ปกติ.
 """
 
@@ -18,6 +19,8 @@ from .config import DISPLAY_NAME, TAGLINE
 FONT = "Leelawadee UI"           # มีตัวไทยในตัว ถ้าใช้ฟอนต์อื่นตัวไทยจะบี้จนอ่านไม่ออก
 TITLE_FONT = "Palatino Linotype"  # ตัวหรู มีใน Windows ทุกเครื่อง — ใช้กับข้อความอังกฤษเท่านั้น
 
+SHOW_MS = 60  # เวลาให้หน้าต่างวาดตัวเองเสร็จก่อนโชว์
+
 _THEME = "gildveil"
 _dwmapi = ctypes.WinDLL("dwmapi")
 _dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
@@ -30,7 +33,8 @@ def scale(win: tk.Misc) -> float:
 
 
 def dress(win: tk.Toplevel) -> ttk.Style:
-    """ใส่ธีมให้หน้าต่าง. ตัวธีมสร้างครั้งแรกครั้งเดียว (ใช้เวลาวาดลาย ~0.1 วินาที)."""
+    """ใส่ธีมให้หน้าต่าง และซ่อนไว้จนกว่าจะ reveal. ตัวธีมสร้างครั้งแรกครั้งเดียว (ใช้เวลาวาดลาย ~0.1 วินาที)."""
+    win.attributes("-alpha", 0.0)  # ไม่ใช้ withdraw: ต้องวาดจริงระหว่างที่ยังมองไม่เห็น
     win.configure(bg=art.NIGHT)
     style = ttk.Style(win)
     if _THEME not in style.theme_names():
@@ -145,6 +149,36 @@ def darken_title(win: tk.Toplevel) -> None:
         _dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(ctypes.c_int(value)), 4)
 
 
+def shrink_to_fit(win: tk.Toplevel, fonts, width: float, height: float, smallest: int = 7) -> None:
+    """ลดตัวหนังสือ (fonts ตัวแรก = ตัวหลัก) ทีละขั้นจนหน้าต่างไม่เกิน width x height พิกเซล."""
+    win.update_idletasks()
+    sizes = [font.cget("size") for font in fonts]
+    while (win.winfo_reqheight() > height or win.winfo_reqwidth() > width) and sizes[0] > smallest:
+        sizes = [max(smallest, size - 1) for size in sizes]
+        for font, size in zip(fonts, sizes):
+            font.configure(size=size)
+        win.update_idletasks()
+    refit_fields(win)
+
+
+def refit_fields(widget: tk.Misc) -> None:
+    """ช่องกรอก/ช่องเลือกของ ttk จำความสูงตัวหนังสือเดิมไว้หลังฟอนต์เปลี่ยนขนาด ข้อความเลยโดนตัดครึ่ง — ใส่ฟอนต์ซ้ำให้คิดใหม่."""
+    for child in widget.winfo_children():
+        if isinstance(child, ttk.Entry):  # Combobox เป็นลูกของ Entry
+            child.configure(font=child.cget("font"))
+        refit_fields(child)
+
+
+def reveal(win: tk.Toplevel) -> None:
+    """โชว์หน้าต่างที่ dress ซ่อนไว้ หลังวาดเสร็จ — ไม่งั้นเห็นกล่องขาวเปล่าวูบหนึ่งทุกครั้งที่เปิด."""
+    def show() -> None:
+        if win.winfo_exists():
+            win.update_idletasks()
+            win.attributes("-alpha", 1.0)
+
+    win._root().after(SHOW_MS, show)  # ตั้งที่ root: หน้าต่างถูกปิดก่อนถึงเวลาได้โดยไม่ error
+
+
 class Banner(tk.Canvas):
     """แถบหัว: ชื่อโปรแกรมตัวทองหน้าวงเวทจาง ๆ กับชื่อหน้า. ยืดตามความกว้างหน้าต่าง."""
 
@@ -154,7 +188,13 @@ class Banner(tk.Canvas):
         self._title = tkfont.Font(self, family=TITLE_FONT, size=-round(34 * self._s))
         self._small = tkfont.Font(self, family=FONT, size=-round(15 * self._s))
         self._subtitle = f"{TAGLINE}  ·  {subtitle}"
+        self._corner: tk.Misc | None = None
         self.bind("<Configure>", lambda e: self._paint(e.width, e.height))
+
+    def put_right(self, widget: tk.Misc) -> None:
+        """วาง widget ชิดขวาบนบรรทัดชื่อหน้า (ใต้ชื่อโปรแกรม จึงไม่ทับกันแม้หน้าต่างแคบ)."""
+        self._corner = widget
+        widget.place(relx=1, rely=.76, x=-round(12 * self._s), anchor="e")
 
     def _paint(self, width: int, height: int) -> None:
         if width < 50:
@@ -177,7 +217,8 @@ class Banner(tk.Canvas):
         y = round(height * .76)
         self.create_text(width / 2, y, text=self._subtitle, font=self._small, fill=art.PARCHMENT)
         half = self._small.measure(self._subtitle) / 2 + 14 * self._s
-        tail = max(0, min(110 * self._s, width / 2 - half - 12 * self._s))
+        corner = self._corner.winfo_reqwidth() + 12 * self._s if self._corner else 0
+        tail = max(0, min(110 * self._s, width / 2 - half - corner - 12 * self._s))
         for side in (-1, 1):
             ornament(self, width / 2 + side * half, width / 2 + side * (half + tail), y, self._s)
 

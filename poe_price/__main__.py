@@ -1,6 +1,6 @@
 """CLI demo: `python -m poe_price [league] [--search ชื่อไอเทม]`
 
-ดึงราคาจริงจาก poe.ninja แล้วแสดงจำนวนไอเทม + ตัวอย่างที่แพงสุด,
+ดึงราคาจริง (ข้อมูลของ poe.ninja ผ่านเซิร์ฟเวอร์ของโปรแกรม) แล้วแสดงจำนวนไอเทม + ตัวอย่างที่แพงสุด,
 หรือค้นราคาไอเทมตามชื่อด้วย --search.
 """
 
@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo = PriceRepository(league=args.league)
-    print(f"กำลังดึงราคาจาก poe.ninja (league={args.league}) ...")
+    print(f"กำลังดึงราคา (ข้อมูลจาก https://poe.ninja, league={args.league}) ...")
     snapshot = repo.fetch()
 
     if snapshot.item_count == 0:

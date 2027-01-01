@@ -17,7 +17,7 @@ import gzip
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from urllib.parse import quote
 
@@ -56,6 +56,7 @@ _TAG = re.compile(r" \((implicit|rune|crafted|enchant|fractured|desecrated)\)$")
 _UNSCALABLE = re.compile(r" [—–-] Unscalable Value$")
 # 45(40-50) / -10(-20--10) / 61(70-60) / 5(5) -> ค่าที่สุ่มได้จริง
 _RANGE = re.compile(r"(?<=\d)\(-?\d+(?:\.\d+)?(?:-{1,2}\d+(?:\.\d+)?)?\)")
+_ROLL = re.compile(r"([+-]?\d+(?:\.\d+)?)\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)")
 _NUMBER = re.compile(r"(?<![\w.#])[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|#)|(?<=\+)#")
 _MAGNITUDE = re.compile(r" (\d+)% Increased$")
 _TIER = re.compile(r"\(Tier: (\d+)\)")
@@ -76,6 +77,9 @@ class Mod:
     decimals: int = 0
     at_most: bool = False          # True = ยิ่งน้อยยิ่งดี (เช่น ลด Attribute Requirements)
     tier: int | None = None        # 1 = ดีสุด (มีเฉพาะข้อความแบบละเอียด)
+    roll: float | None = None      # สุ่มได้ดีแค่ไหนในช่วงของเทียร์นี้ 0-100 (มีเฉพาะข้อความแบบละเอียด)
+    affix: str = ""                # "prefix" | "suffix" | "" = ไม่ใช่ affix หรือข้อความแบบสั้นไม่ได้บอก
+    continues: bool = False        # บรรทัดที่ 2 ขึ้นไปของ affix เดียวกัน (hybrid) — นับเป็นตัวเดียวกับบรรทัดบน
 
     def limit(self, broad: bool) -> float | None:
         """ค่าที่ใส่ในช่องกรอง. ปัดเข้าหาชิ้นนี้ -> ไม่มีทางหลวมกว่า 10%."""
@@ -86,6 +90,25 @@ class Mod:
         if self.at_most:
             return math.floor(round((self.value + slack) * scale, 6)) / scale
         return math.ceil(round((self.value - slack) * scale, 6)) / scale
+
+    def limits(self, broad: bool) -> tuple[float | None, float | None]:
+        """ค่าเริ่มต้นของช่อง (ต่ำสุด, สูงสุด) — จำกัดแค่ด้านที่แย่กว่าชิ้นนี้."""
+        limit = self.limit(broad)
+        return (None, limit) if self.at_most else (limit, None)
+
+
+@dataclass(frozen=True, slots=True)
+class Listing:
+    """ตัวกรองรายการขายของเว็บ. รหัสตรงกับช่องเลือกบนเว็บ (ลองเปิดจริงแล้ว ม.ค. 2027). "" = ค่าปกติของเว็บ."""
+
+    status: str = "securable"      # วิธีซื้อ
+    price: str = ""                # ขายเป็นเงินอะไร
+    listed: str = ""               # ลงขายมานานแค่ไหน
+
+
+STATUSES = ("securable", "available", "online", "any")
+PRICES = ("", "exalted_divine", "exalted_chaos_divine", "divine", "exalted", "chaos")
+LISTED = ("", "3hours", "12hours", "1day", "3days", "1week", "1month")
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +187,9 @@ def _pick_scope(hits: list[_Stat], item_class: str) -> list[_Stat]:
 
 def match_line(text: str, kind: str, item_class: str, tier: int | None = None,
                magnitude: int = 0) -> Mod:
-    """ข้อความม็อดหนึ่งบรรทัด (ตัดช่วงค่าออกแล้ว) -> Mod. หาไม่เจอ -> Mod ที่ ids ว่าง."""
+    """ข้อความม็อดหนึ่งบรรทัด (มีช่วงค่าสุ่มในวงเล็บได้) -> Mod. หาไม่เจอ -> Mod ที่ ids ว่าง."""
+    roll = _roll(text)
+    text = " ".join(_RANGE.sub("", text).split())
     if magnitude:
         text = _magnify(text, magnitude)
     letters = next((k for k, name in GROUPS.items() if name == kind), "e")
@@ -188,14 +213,27 @@ def match_line(text: str, kind: str, item_class: str, tier: int | None = None,
                 at_most = old == "reduced"  # ของที่ "ลด" มักเป็นข้อดี; less / lose มักเป็นข้อเสีย
                 break
     if not hits:
-        return Mod(text, kind, tier=tier)
+        return Mod(text, kind, tier=tier, roll=roll)
     hits = _pick_scope(hits, item_class)
     ids = tuple(dict.fromkeys(
         f"{GROUPS[letter]}.{stat if letter == 's' else 'stat_' + stat}"
         for s in hits for letter, stat in s.ids if letter in letters))
     holes = [v for v, want in zip(values, hits[0].numbers) if want is None]
     value, decimals = _value(text, hits[0].text, holes)
-    return Mod(text, kind, ids, value, decimals, at_most, tier)
+    return Mod(text, kind, ids, value, decimals, at_most, tier, roll)
+
+
+def _roll(text: str) -> float | None:
+    """+9(7-13)% -> 33. หลายตัวเลขในบรรทัด = เฉลี่ย. ค่าตายตัวหรือไม่มีช่วง -> None."""
+    less_is_worse = " reduced " in text  # เกมเขียน 25(25-15)% reduced — ยิ่งลดมากยิ่งดี ไม่ขึ้นกับลำดับที่เขียน
+    parts = []
+    for value, low, high in _ROLL.findall(text):
+        value, low, high = float(value), float(low), float(high)
+        if less_is_worse:
+            low, high = min(low, high), max(low, high)
+        if low != high:
+            parts.append(min(1.0, max(0.0, (value - low) / (high - low))))
+    return 100 * sum(parts) / len(parts) if parts else None
 
 
 def _value(text: str, label: str, holes: list[float]) -> tuple[float | None, int]:
@@ -222,12 +260,12 @@ def _magnify(text: str, percent: int) -> str:
 
 
 def _clean(line: str) -> tuple[str, str | None]:
-    """ตัดช่วงค่าสุ่ม/หมายเหตุออก. คืน (ข้อความ, ชนิดจากท้ายบรรทัด เช่น rune)."""
+    """ตัดหมายเหตุออก (ช่วงค่าสุ่มยังอยู่ — match_line ใช้). คืน (ข้อความ, ชนิดจากท้ายบรรทัด เช่น rune)."""
     line = _UNSCALABLE.sub("", line)
     tag = _TAG.search(line)
     if tag:
         line = line[:tag.start()]
-    return " ".join(_RANGE.sub("", line).split()), tag.group(1) if tag else None
+    return " ".join(line.split()), tag.group(1) if tag else None
 
 
 def _header_kind(name: str) -> str:
@@ -236,6 +274,11 @@ def _header_kind(name: str) -> str:
         if kind.capitalize() in words:
             return kind
     return "enchant" if "Enhancement" in words or "Enchant" in words else "explicit"
+
+
+def _affix(name: str) -> str:
+    words = name.split('"')[0].split()
+    return next((side for side in ("prefix", "suffix") if side.capitalize() in words), "")
 
 
 def _joined(lines: list[str], build) -> list[Mod]:
@@ -293,7 +336,9 @@ def _advanced_block(name: str, body: list[str], item_class: str) -> list[Mod]:
         return match_line(line, _header_kind(name), item_class,
                           int(tier.group(1)) if tier else None,
                           int(magnitude.group(1)) if magnitude else 0)
-    return _joined([_clean(line)[0] for line in body], build)
+    mods = _joined([_clean(line)[0] for line in body], build)
+    side = _affix(name)
+    return [replace(mod, affix=side, continues=i > 0) for i, mod in enumerate(mods)] if side else mods
 
 
 def _plain_block(body: list[str], item_class: str, advanced: bool) -> list[Mod]:
@@ -351,13 +396,14 @@ def default_picks(item: ParsedItem, mods: list[Mod]) -> set[int]:
     return {i for _, i in ranked[:3]}
 
 
-def build_query(item: ParsedItem, picks: list[tuple[Mod, float | None]], same_base: bool = False) -> dict:
-    """ตัวกรองแบบเดียวกับที่เว็บเทรดใช้. picks = (ม็อดที่ติ๊ก, ค่าที่ตั้งไว้)."""
+def build_query(item: ParsedItem, picks: list[tuple[Mod, float | None, float | None]], same_base: bool = False,
+                listing: Listing = Listing()) -> dict:
+    """ตัวกรองแบบเดียวกับที่เว็บเทรดใช้. picks = (ม็อดที่ติ๊ก, ต่ำสุด, สูงสุด) — None = ไม่จำกัดด้านนั้น."""
     stats: list[dict] = []
     must: list[dict] = []
     equipment: dict[str, dict] = {}
-    for mod, limit in picks:
-        value = {} if limit is None else {"max" if mod.at_most else "min": _tidy(limit)}
+    for mod, low, high in picks:
+        value = {side: _tidy(limit) for side, limit in (("min", low), ("max", high)) if limit is not None}
         if mod.kind == "property":
             equipment[mod.ids[0]] = value
             continue
@@ -369,7 +415,7 @@ def build_query(item: ParsedItem, picks: list[tuple[Mod, float | None]], same_ba
             must += filters
         else:
             stats.append({"type": "count", "value": {"min": 1}, "filters": filters})
-    query: dict = {"status": {"option": "securable"},
+    query: dict = {"status": {"option": listing.status},
                    "stats": [{"type": "and", "filters": must}, *stats]}
     filters: dict = {}
     category = CATEGORIES.get(item.item_class)
@@ -382,6 +428,9 @@ def build_query(item: ParsedItem, picks: list[tuple[Mod, float | None]], same_ba
         filters["type_filters"] = {"filters": {"category": {"option": category}}}
     if equipment:
         filters["equipment_filters"] = {"filters": equipment}
+    trade = {name: {"option": option} for name, option in (("price", listing.price), ("indexed", listing.listed)) if option}
+    if trade:
+        filters["trade_filters"] = {"filters": trade}
     if filters:
         query["filters"] = filters
     return query

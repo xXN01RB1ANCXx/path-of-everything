@@ -20,6 +20,8 @@ GOLD_DIM = "#5c4a2a"     # เส้นกรอบบาง
 PARCHMENT = "#e8dfcd"    # ตัวหนังสือหลัก
 MIST = "#a096ae"         # ตัวหนังสือรอง
 AMETHYST = "#b59be6"
+PREFIX = "#86b6ff"        # ฟ้า / ส้ม: แยกออกแม้ตาบอดสี
+SUFFIX = "#f2a36b"
 RED = "#ec8272"
 GREEN = "#93d08c"
 

@@ -92,12 +92,11 @@ _LWA_COLORKEY = 0x1
 _LWA_ALPHA = 0x2
 
 # ชื่อไอคอน -> ไฟล์ใน img/. divine/exalted/chaos = หน่วยเงินปกติ,
-# mageblood/mirror = ของพิเศษ (ดู specials.py). เพิ่มไอคอนใหม่เติมที่นี่.
+# mirror = ของพิเศษ (ดู specials.py). เพิ่มไอคอนใหม่เติมที่นี่.
 _ICON_FILES = {
     "divine": "divine.png",
     "exalted": "exalt.png",
     "chaos": "chaos.png",
-    "mageblood": "Mageblood.png",
     "mirror": "Mirror.png",
 }
 
@@ -133,7 +132,7 @@ def app_icon_file() -> str:
 
 @dataclass(frozen=True, slots=True)
 class OverlayItem:
-    """ป้ายราคาหนึ่งอัน. text = ตัวเลข (เช่น "25.3" หรือ "2x 2.8" หรือ "?").
+    """ป้ายราคาหนึ่งอัน. text = ตัวเลข (เช่น "25.3" หรือ "?").
     unit = หน่วยเงิน (divine/exalted/chaos) ไว้เลือกไอคอน; None = ไม่มีไอคอน."""
 
     x: float

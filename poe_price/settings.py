@@ -12,29 +12,27 @@ import webbrowser
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from . import art, theme
-from .config import AUTO_HIDE_CHOICES, REFRESH_CHOICES, TEXT_SCALE_CHOICES, DISPLAY_NAME, NOT_AFFILIATED, AppConfig
+from . import __version__, art, theme
+from .config import AUTO_HIDE_CHOICES, TEXT_SCALE_CHOICES, DISPLAY_NAME, NOT_AFFILIATED, AppConfig
 from .help_text import HELP
 from .hotkeys import KEY_ORDER
 from .lang import LANGUAGES, current, tr
 from .leagues import DEFAULT_LEAGUE
 
 _CURRENCIES = ["divine", "exalted", "chaos"]
-# fallback เมื่อยังดึงรายชื่อลีกจาก poe.ninja ไม่ได้ (เพิ่งเปิด/เน็ตพัง) —
+# fallback เมื่อยังดึงรายชื่อลีกไม่ได้ (เพิ่งเปิด/เน็ตพัง) —
 # ปกติรายการจริงมาจาก client.fetch_league_index() ผ่านพารามิเตอร์ leagues ของ open_settings
 _LEAGUE_SUGGESTIONS = [DEFAULT_LEAGUE, f"HC {DEFAULT_LEAGUE}", "Standard", "Hardcore"]
 
 # ลิงก์สนับสนุน (YouTube membership) — เปิดในเบราว์เซอร์ ไม่ล็อกฟีเจอร์ใด ๆ
 SUPPORT_URL = "https://www.youtube.com/c/NokrangerChannel/join"
+# ที่มาของราคา — poe.ninja ขอให้ใส่ลิงก์นี้
+PRICE_SOURCE_URL = "https://poe.ninja"
 
 
 def _hide_label(seconds: int) -> str:
     return (tr(f"{seconds} วินาที", f"{seconds} seconds") if seconds
             else tr("ไม่หายเอง (กดปุ่มซ้ำ)", "Never (press again)"))
-
-
-def _minutes(n: int) -> str:
-    return tr(f"{n} นาที", f"{n} minutes")
 
 
 _TEXT_SCALE_LABELS = {100: ("ปกติ", "Normal"), 125: ("ใหญ่", "Large"), 150: ("ใหญ่มาก", "Larger"),
@@ -95,11 +93,14 @@ def open_help(parent: tk.Misc) -> tk.Toplevel:
     win.grab_set()
     win.focus_force()
     win.update_idletasks()
+    theme.reveal(win)
     return win
 
 
 def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, on_quit=None,
-                  leagues: list[str] | None = None) -> tk.Toplevel:
+                  leagues: list[str] | None = None, on_language=None) -> tk.Toplevel:
+    """หน้าตั้งค่า. on_language(รหัสภาษา) ถูกเรียกทันทีที่กดปุ่มภาษา — ผู้เรียกเปิดหน้านี้ใหม่เป็นภาษานั้นเอง
+    โดยอ่านค่าที่แก้ค้างไว้จาก win.values() ก่อนปิดหน้าเดิม."""
     win = tk.Toplevel(parent)
     win.title(f"{DISPLAY_NAME} — {tr('ตั้งค่า (Settings)', 'Settings')}")
     win.attributes("-topmost", True)
@@ -110,15 +111,25 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
     # ชื่อ style เฉพาะของหน้านี้ — ttk style ใช้ร่วมกันทั้งโปรแกรม
     for name, font in (("TLabel", "base"), ("Dim.TLabel", "small"), ("Head.Gold.TLabel", "head"),
                        ("TCheckbutton", "base"), ("TButton", "btn"), ("Primary.TButton", "btn"),
-                       ("Quiet.TButton", "base")):
+                       ("Quiet.TButton", "base"), ("Lang.TButton", "small"), ("Lang.Primary.TButton", "small")):
         style.configure(f"Set.{name}", font=f[font])
     style.configure("Set.TButton", padding=(14, 4))
     style.configure("Set.Primary.TButton", padding=(34, 7))
     style.configure("Set.Quiet.TButton", padding=(14, 7))
+    for name in ("Set.Lang.TButton", "Set.Lang.Primary.TButton"):
+        style.configure(name, padding=(10, 2), width=7)
     win.option_add("*TCombobox*Listbox.font", f["base"])
 
     win.columnconfigure(0, weight=1)
-    theme.Banner(win, tr("ตั้งค่า", "Settings")).grid(row=0, column=0, sticky="ew")
+    banner = theme.Banner(win, tr("ตั้งค่า", "Settings"))
+    banner.grid(row=0, column=0, sticky="ew")
+    if on_language is not None:
+        # มุมขวาบน เห็นทันทีที่เปิด. ชื่อภาษาเขียนด้วยภาษาของมันเองเสมอ; สีทอง = ภาษาที่ใช้อยู่
+        switch = ttk.Frame(banner)
+        for column, (code, name) in enumerate(LANGUAGES.items()):
+            ttk.Button(switch, text=name, command=lambda code=code: code != current() and on_language(code),
+                       style="Set.Lang.Primary.TButton" if code == current() else "Set.Lang.TButton").grid(row=0, column=column)
+        banner.put_right(switch)
     frm = ttk.Frame(win, padding=(26, 14, 26, 14))
     frm.grid(row=1, column=0)
     # สองคอลัมน์: ราคา+การแสดงผล | ปุ่มลัด+ตัวเลือก — เตี้ยพอสำหรับจอโน้ตบุ๊ก
@@ -146,7 +157,7 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
 
     # ---- ซ้าย: ราคา ----
     section(left, 0, tr("ราคา", "Prices"))
-    # ลีก — รายการจาก poe.ninja (ถ้าดึงได้) ไม่งั้นใช้ fallback; ยังพิมพ์ชื่อเองได้เสมอ
+    # ลีก — รายการจากเซิร์ฟเวอร์ราคา (ถ้าดึงได้) ไม่งั้นใช้ fallback; ยังพิมพ์ชื่อเองได้เสมอ
     row_label(left, 1, "ลีก", "League")
     league_values = list(leagues) if leagues else list(_LEAGUE_SUGGESTIONS)
     if config.league not in league_values:
@@ -157,11 +168,6 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
     row_label(left, 2, "หน่วยเงิน", "Currency")
     currency_var = tk.StringVar(value=config.currency)
     choice(left, 2, currency_var, _CURRENCIES)
-
-    row_label(left, 3, "ดึงราคาใหม่ทุก", "Refresh every")
-    refresh_choices = {_minutes(n): n for n in REFRESH_CHOICES}
-    refresh_var = tk.StringVar(value=_minutes(config.refresh_minutes))
-    choice(left, 3, refresh_var, list(refresh_choices))
 
     if on_refresh is not None:
         def refresh() -> None:
@@ -176,7 +182,7 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
 
         refresh_btn = ttk.Button(left, text=tr("ดึงราคาใหม่ตอนนี้ (Refresh prices)", "Refresh prices now"),
                                  style="Set.TButton", command=refresh)
-        refresh_btn.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 4))
+        refresh_btn.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 4))
         win.refresh_done = refresh_done
 
     # ---- ซ้าย: การแสดงผลบนจอเกม ----
@@ -197,13 +203,6 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
     hide_var = tk.StringVar(value=_hide_label(config.auto_hide))
     choice(left, 8, hide_var, list(hide_choices))
 
-    # ---- ซ้าย: ภาษา (หัวข้อสองภาษาเสมอ คนที่อ่านภาษาปัจจุบันไม่ออกต้องหาเจอ) ----
-    section(left, 9, "ภาษา / Language")
-    row_label(left, 10, "ภาษาของโปรแกรม", "Program language")
-    language_choices = {name: code for code, name in LANGUAGES.items()}
-    language_var = tk.StringVar(value=LANGUAGES[config.language])
-    choice(left, 10, language_var, list(language_choices))
-
     # ---- ขวา: ปุ่มลัด ----
     section(right, 0, tr("ปุ่มลัด", "Hotkeys"))
     toggle_var = tk.StringVar(value=config.toggle_key)
@@ -215,7 +214,7 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
         ("แสดง / ซ่อนราคา", "Show / hide", toggle_var),
         ("สลับหน่วยเงิน", "Currency", currkey_var),
         ("จำรูปในช่อง", "Icon scan", iconkey_var),
-        ("ค้นตลาด หลัง Ctrl+C", "Market search", marketkey_var),
+        ("เช็คไอเทม หลัง Ctrl+C", "Item check", marketkey_var),
         ("เปิดหน้านี้", "Open this page", setkey_var),
     ], start=1):
         row_label(right, r, thai, english)
@@ -226,21 +225,26 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
     # ---- ขวา: ตัวเลือก ----
     section(right, 7, tr("ตัวเลือก", "Options"))
     clip_var = tk.BooleanVar(value=config.clipboard_mode)
+    card_var = tk.BooleanVar(value=config.card_on_copy)
     clip_text = tr("โหมด Ctrl+C — กด Ctrl+C บนไอเทมในเกม\n= ขึ้นราคาข้างเมาส์",
                    "Ctrl+C mode — press Ctrl+C on an item\n= price next to the mouse")
-    ttk.Checkbutton(right, text=f" {clip_text}".replace("\n", "\n "), variable=clip_var, style="Set.TCheckbutton").grid(
-        row=8, column=0, columnspan=2, sticky="w", pady=3)
+    card_text = tr("unique / rare / magic = เปิดหน้าต่าง\nเช็คไอเทมทันที", "unique / rare / magic = open the\nitem check window at once")
+    for r, text, var in ((8, clip_text, clip_var), (9, card_text, card_var)):
+        box = ttk.Checkbutton(right, text=f" {text}".replace("\n", "\n "), variable=var, style="Set.TCheckbutton")
+        box.grid(row=r, column=0, columnspan=2, sticky="w", padx=(26 * (r - 8), 0), pady=3)
+
+    def card_needs_clip(*_):  # ปิดโหมด Ctrl+C = โปรแกรมไม่เห็นว่าก๊อปอะไร หน้าต่างก็เปิดเองไม่ได้
+        box.state(["!disabled" if clip_var.get() else "disabled"])
+
+    clip_var.trace_add("write", card_needs_clip)
+    card_needs_clip()
 
     msg = ttk.Label(frm, text="", style="Set.TLabel", foreground=art.RED, wraplength=round(640 * theme.scale(win)))
     msg.grid(row=1, column=0, columnspan=3, pady=(8, 0))
 
-    def save() -> None:
-        keys = (toggle_var.get(), currkey_var.get(), iconkey_var.get(), setkey_var.get(), marketkey_var.get())
-        if len(set(keys)) < len(keys):
-            msg.config(text=tr("ปุ่มลัดซ้ำกัน — เลือกไม่ให้ซ้ำ  (duplicate keys)", "Two hotkeys are the same — pick different ones"),
-                       foreground=art.RED)
-            return
-        result = {
+    def values() -> dict:
+        """ค่าที่เห็นอยู่บนหน้านี้ตอนนี้ (อาจยังไม่ได้บันทึก)."""
+        return {
             "league": league_var.get().strip() or config.league,
             "currency": currency_var.get(),
             "toggle_key": toggle_var.get(),
@@ -251,10 +255,19 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
             "window_alpha": int(alpha_var.get()),
             "text_scale": scale_choices[scale_var.get()],
             "auto_hide": hide_choices[hide_var.get()],
-            "refresh_minutes": refresh_choices[refresh_var.get()],
             "clipboard_mode": bool(clip_var.get()),
-            "language": language_choices[language_var.get()],
+            "card_on_copy": bool(card_var.get()),
         }
+
+    win.values = values
+
+    def save() -> None:
+        result = values()
+        keys = [result[name] for name in ("toggle_key", "currency_key", "icon_key", "settings_key", "market_key")]
+        if len(set(keys)) < len(keys):
+            msg.config(text=tr("ปุ่มลัดซ้ำกัน — เลือกไม่ให้ซ้ำ  (duplicate keys)", "Two hotkeys are the same — pick different ones"),
+                       foreground=art.RED)
+            return
         win.destroy()
         on_save(result)
 
@@ -281,21 +294,22 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
                         cursor="hand2", style="Set.TLabel", foreground=art.RED)
     support.grid(row=4, column=0, columnspan=3)
     support.bind("<Button-1>", lambda _e: webbrowser.open(SUPPORT_URL))
-    ttk.Label(frm, text=f"{tr('ข้อมูลราคาจาก poe.ninja', 'Price data from poe.ninja')}  ·  {NOT_AFFILIATED}", style="Set.Dim.TLabel").grid(
-        row=5, column=0, columnspan=3, pady=(2, 0))
+    source = ttk.Label(frm, text=f"{DISPLAY_NAME} {__version__}  ·  {tr('ข้อมูลราคาจาก', 'Price data from')} {PRICE_SOURCE_URL}",
+                       cursor="hand2", style="Set.Dim.TLabel")
+    source.grid(row=5, column=0, columnspan=3, pady=(2, 0))
+    source.bind("<Button-1>", lambda _e: webbrowser.open(PRICE_SOURCE_URL))
+    ttk.Label(frm, text=NOT_AFFILIATED, style="Set.Dim.TLabel").grid(
+        row=6, column=0, columnspan=3)
 
     # จอเล็ก (โน้ตบุ๊ก 1080p ที่ scale 125-150%): ลดตัวหนังสือจนปุ่มบันทึกไม่ตกขอบจอ
-    win.update_idletasks()
     inch = round(win.winfo_fpixels("1i"))  # เผื่อแถบชื่อ + taskbar ~1 นิ้ว
-    while (win.winfo_reqheight() > win.winfo_screenheight() - inch
-           or win.winfo_reqwidth() > win.winfo_screenwidth() - inch // 4) and f["base"].cget("size") > 7:
-        for font in f.values():
-            font.configure(size=font.cget("size") - 1)
-        win.update_idletasks()
+    theme.shrink_to_fit(win, (f["base"], f["small"], f["btn"], f["head"]),
+                        win.winfo_screenwidth() - inch // 4, win.winfo_screenheight() - inch)
 
     # ห้าม transient(parent): parent คือ overlay ซึ่งซ่อนตัวเองเมื่อไม่มีอะไรโชว์ — หน้านี้จะหายตามไปด้วย
     theme.darken_title(win)
     win.grab_set()
     win.focus_force()
     win.update_idletasks()
+    theme.reveal(win)
     return win

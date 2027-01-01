@@ -21,7 +21,6 @@ TAGLINE = "Overlay for Path of Exile 2"
 NOT_AFFILIATED = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
 AUTO_HIDE_CHOICES = (0, 10, 20, 30, 60)  # วินาที; 0 = ไม่หายเอง
 TEXT_SCALE_CHOICES = (100, 125, 150, 200)  # % ของขนาดตัวหนังสือปกติบนจอ
-REFRESH_CHOICES = (10, 15, 30, 60)       # นาที; ถี่กว่านี้เกรงใจ poe.ninja (คนใช้หลายร้อยเครื่อง)
 
 
 def data_dir() -> str:
@@ -51,11 +50,11 @@ class AppConfig:
     currency_key: str = "F6"
     icon_key: str = "F7"                # จำรูปไอคอนในตาราง (Ritual / กระเป๋า / stash)
     settings_key: str = "F8"            # เปิดหน้าตั้งค่า (F8 ชนปุ่มถ่ายภาพหน้าจอของเกม -> ให้เปลี่ยนได้)
-    market_key: str = "F10"             # เปิดหน้าต่างค้นตลาดของชิ้นที่เพิ่งกด Ctrl+C
+    market_key: str = "F10"             # เปิดหน้าต่างเช็คไอเทมของชิ้นที่เพิ่งกด Ctrl+C
     auto_hide: int = 30                 # ราคาจาก F9/F7 หายเองกี่วินาที (0 = ค้างจนกดปุ่มซ้ำ)
-    refresh_minutes: int = 30           # ดึงราคาใหม่ทุกกี่นาที (REFRESH_CHOICES)
     # โหมด Ctrl+C: ผู้เล่นกด Ctrl+C บนไอเทมเอง -> ขึ้นราคาข้างเมาส์ (อ่าน clipboard อย่างเดียว)
     clipboard_mode: bool = True
+    card_on_copy: bool = True           # Ctrl+C บน unique/rare/magic = เปิดหน้าต่างเช็คไอเทมเลย (ไม่เอา = ป้ายราคาเล็ก)
     language: str = DEFAULT_LANGUAGE   # ภาษาของโปรแกรม (lang.LANGUAGES)
 
     def save(self, path: str | None = None) -> None:
@@ -102,7 +101,6 @@ class AppConfig:
         if not (isinstance(region, list) and len(region) == 4 and all(isinstance(n, int) for n in region)):
             region = None
         currency = text("currency")
-        refresh = number("refresh_minutes")
         language = text("language")
         text_scale = number("text_scale")
         cfg = cls(
@@ -119,8 +117,8 @@ class AppConfig:
             settings_key=text("settings_key"),
             market_key=text("market_key"),
             auto_hide=max(0, number("auto_hide")),
-            refresh_minutes=refresh if refresh in REFRESH_CHOICES else default.refresh_minutes,
             clipboard_mode=flag("clipboard_mode"),
+            card_on_copy=flag("card_on_copy"),
             language=language if language in LANGUAGES else default.language,
         )
         # ผู้ใช้เดิมอาจตั้ง F7 เป็นปุ่มอื่นไว้ก่อนมีโหมดจำรูป -> ย้ายปุ่มจำรูปไปปุ่มที่ว่าง

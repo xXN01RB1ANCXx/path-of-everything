@@ -1,9 +1,8 @@
 """โหลดรูปไอคอนไอเทม + เก็บไว้ในเครื่อง + ถอดรหัสรูป/ย่อภาพด้วย Windows (winrt).
 
-ลิงก์รูปมากับข้อมูลราคาของ poe.ninja อยู่แล้ว (PriceEntry.icon). โหลดเฉพาะเมื่อผู้ใช้กดปุ่ม
-จำรูปครั้งแรก และจากสองที่นี้เท่านั้น (ดู SECURITY.md):
-  assets.poe.ninja   รูปของ currency / omen / rune ฯลฯ
-  web.poecdn.com     รูปยูนีค (เซิร์ฟเวอร์รูปของ GGG)
+ลิงก์รูปอยู่ใน PriceEntry.icon: ของแลกเปลี่ยนมาจาก icon_urls.py, ยูนีคมากับข้อมูลราคา.
+โหลดเฉพาะเมื่อผู้ใช้กดปุ่มจำรูปครั้งแรก และจาก web.poecdn.com (เซิร์ฟเวอร์รูปของ GGG) ที่เดียว
+(ดู SECURITY.md). ห้ามโหลดจาก assets.poe.ninja: poe.ninja ขอไว้ (ม.ค. 2027) ว่ามีไว้ให้เว็บของเขาเอง.
 
 เก็บเป็นพิกเซลที่ย่อแล้วใน %LOCALAPPDATA%\\RitualPriceOverlay\\icons — รอบถัดไปไม่ต้องโหลดซ้ำ.
 """
@@ -19,9 +18,9 @@ from urllib.parse import urlsplit
 
 from .capture import Capture
 from .client import USER_AGENT
-from .icon_match import CELL, COARSE, IconLibrary, IconTemplate
+from .icon_match import CELL, COARSE, IconLibrary, IconTemplate, shrink
 
-ICON_HOSTS = frozenset({"assets.poe.ninja", "web.poecdn.com"})
+ICON_HOSTS = frozenset({"web.poecdn.com"})
 _MAX_BYTES = 2_000_000  # รูปจริงใหญ่สุดไม่กี่สิบ KB
 _WORKERS = 6
 
@@ -53,10 +52,23 @@ def download(url: str, timeout: float = 20.0) -> bytes:
 
 
 def cell_shape(width: int, height: int) -> tuple[int, int]:
-    """ขนาดรูป -> จำนวนช่องที่ของชิ้นนั้นกิน. รูปยูนีค = 47px ต่อช่อง,
-    รูปของอื่น ๆ = ~106px ต่อช่อง (มีตัวแปลกขนาด 80x80 = ช่องเดียว)."""
-    unit = 47 if width % 47 <= 1 and height % 47 <= 1 else 106
+    """ขนาดรูป -> จำนวนช่องที่ของชิ้นนั้นกิน. รูปยูนีค = 47px ต่อช่อง, รูปของอื่น ๆ = 64px ต่อช่อง."""
+    unit = 47 if _is_unique(width, height) else 64
     return max(1, round(width / unit)), max(1, round(height / unit))
+
+
+def _is_unique(width: int, height: int) -> bool:
+    return width % 47 <= 1 and height % 47 <= 1
+
+
+def pad_corner(pixels: bytes, width: int, height: int) -> bytes:
+    """เติมขอบใส 1 พิกเซลทางขวาและล่าง: ภาพ (width-1)x(height-1) -> width x height.
+
+    รูป 64px เต็มช่องกว่าที่เกมวาดจริงราว 1/32 ช่อง — ถ้าไม่ย่อ รูป omen จะเหลื่อมจนจำไม่ได้
+    (วัดกับภาพหน้าจอจริง ม.ค. 2027)."""
+    row = (width - 1) * 4
+    lines = (pixels[y * row:(y + 1) * row] + bytes(4) for y in range(height - 1))
+    return b"".join(lines) + bytes(width * 4)
 
 
 # ---- winrt -----------------------------------------------------------------
@@ -112,9 +124,14 @@ def decode_icon(data: bytes) -> bytes:
 
     async def run() -> bytes:
         decoder = await _open(data)
-        w, h = cell_shape(decoder.pixel_width, decoder.pixel_height)
-        return (bytes((w, h)) + await _pixels(decoder, w * CELL, h * CELL)
-                + await _pixels(decoder, w * COARSE, h * COARSE))
+        size = decoder.pixel_width, decoder.pixel_height
+        w, h = cell_shape(*size)
+        width, height = w * CELL, h * CELL
+        if _is_unique(*size):
+            return (bytes((w, h)) + await _pixels(decoder, width, height)
+                    + await _pixels(decoder, w * COARSE, h * COARSE))
+        fine = pad_corner(await _pixels(decoder, width - 1, height - 1), width, height)
+        return bytes((w, h)) + fine + shrink(fine, width, height, CELL // COARSE)
 
     return asyncio.run(run())
 

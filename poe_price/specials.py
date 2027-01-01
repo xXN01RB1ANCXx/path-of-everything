@@ -1,9 +1,8 @@
-"""ของพิเศษ / มุกปั่น ๆ (special overrides) — ชื่อไอเทมกว้าง ๆ ที่อยากให้โชว์
-ไอคอนเฉพาะแทนราคาจริง.
+"""ของพิเศษ (special overrides) — ชื่อไอเทมกว้าง ๆ ที่ไม่มีราคา แต่อยากให้มีป้ายบอก.
 
 ตัวอย่างที่ตั้งไว้:
   - "5x Random Currency"  -> ไอคอน Mirror (กระจก) + "5x"   (ของแรร์สุด ๆ แบบปั่น ๆ)
-  - "Rare Unique Item" / "Unique Belt" / "Unique Jewellery" -> ไอคอน Mageblood
+  - "Rare Unique Item" / "Unique Belt" / "Unique Jewellery" -> "?" (ไม่รู้ว่าจะได้ชิ้นไหน)
 
 เหตุที่แยกเป็นโมดูลเดี่ยว: อยากเพิ่ม/แก้ง่าย ๆ ในแพตช์ถัด ๆ ไป — แค่เติม entry ใน
 _SPECIALS ก็พอ. จับด้วย "คำสำคัญ" ที่ normalize แล้ว (ทน OCR เพี้ยน) แบบ substring
@@ -25,19 +24,21 @@ from .normalizer import normalize
 
 @dataclass(frozen=True, slots=True)
 class Special:
-    icon: str                 # ชื่อไอคอนใน overlay (ต้องมีใน overlay._ICON_FILES)
-    text: str                 # ข้อความที่โชว์ข้างไอคอน (เช่น "5x", "Mageblood")
+    icon: str | None          # ชื่อไอคอนใน overlay (ต้องมีใน overlay._ICON_FILES); None = ไม่มีไอคอน
+    text: str                 # ข้อความที่โชว์ข้างไอคอน (เช่น "5x", "?")
     color: str = art.PRICE    # สีตัวอักษร
 
+
+_UNKNOWN_UNIQUE = Special(icon=None, text="?", color=art.UNKNOWN)
 
 # (คำสำคัญที่ normalize แล้ว, Special) — เจอเป็น substring ในบรรทัด OCR ก็ถือว่าตรง.
 # เรียงจาก "เจาะจงกว่า" ไป "กว้างกว่า" เพราะ match_special คืนตัวแรกที่เจอ.
 _SPECIALS: tuple[tuple[str, Special], ...] = (
     ("random currency", Special(icon="mirror", text="5x", color="#7fe3ff")),
-    ("rare unique item", Special(icon="mageblood", text="Mageblood", color="#ff9d5c")),
-    ("unique belt", Special(icon="mageblood", text="Mageblood", color="#ff9d5c")),
-    ("unique jewellery", Special(icon="mageblood", text="Mageblood", color="#ff9d5c")),
-    ("unique jewelry", Special(icon="mageblood", text="Mageblood", color="#ff9d5c")),
+    ("rare unique item", _UNKNOWN_UNIQUE),
+    ("unique belt", _UNKNOWN_UNIQUE),
+    ("unique jewellery", _UNKNOWN_UNIQUE),
+    ("unique jewelry", _UNKNOWN_UNIQUE),
 )
 
 

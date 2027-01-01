@@ -26,6 +26,16 @@ def tr(thai: str, english: str) -> str:
     return english if _current == "en" else thai
 
 
+def other() -> str:
+    """อีกภาษาหนึ่ง (เมนูข้างนาฬิกาใช้สลับไปมา)."""
+    return "th" if _current == "en" else "en"
+
+
+def switch_label() -> str:
+    """ชื่อเมนูสลับภาษา เขียนเป็นภาษาปลายทาง — คนที่อ่านภาษาปัจจุบันไม่ออกต้องหาเจอ."""
+    return "เปลี่ยนเป็นภาษาไทย" if _current == "en" else "Switch to English"
+
+
 def first_language() -> str:
     """ภาษาตอนเปิดครั้งแรก (ยังไม่มี config): เครื่องที่ตั้งประเทศไทยหรือใช้ Windows ไทย = ไทย นอกนั้นอังกฤษ."""
     import ctypes
