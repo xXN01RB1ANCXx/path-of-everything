@@ -1,8 +1,22 @@
-# Path Of Everything {TAG}
+# Path Of Everything - Overlay for Path of Exile 2 {TAG}
 
 ฉบับดัดแปลงของ [PoE Price Check](https://github.com/nokranger/poe-price-check) โดย nokranger (MIT) ไม่ใช่รุ่นทางการของต้นฉบับ · [หน้าแนะนำ](https://path-of-everything-exile-interactive-qb6uf7gs4z.openbot.site)
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
+
+## 🇬🇧 English
+
+1. Set the game to **Windowed / Borderless** (never Exclusive Fullscreen)
+2. Download **`{ZIP}`** below, unzip it, and open **`Path Of Everything.exe`** (nothing to install)
+3. Wait for **"Ready!"** at the top left, open a window with items in the game, and press **F9**
+
+**F7** = recognise icons (Ritual / inventory / stash) • **F6** = switch currency • **F8** = settings and help • **Ctrl+Alt+Q** = quit
+
+Language: the **ไทย / English** buttons at the top right of the settings (F8). Full guide: [README.en.md](https://github.com/{REPO}/blob/{TAG}/README.en.md)
+
+The file is not code-signed, so Windows may show "Unknown publisher". To check where it was built, see the 🔍 section below.
+
+---
 
 ## 📖 วิธีใช้ (อ่านตรงนี้ก่อน!)
 
@@ -10,7 +24,7 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 2. เปิดโปรแกรม รอมุมซ้ายบนขึ้น **"พร้อม! ได้ราคา…"**
 3. ในเกมเปิดหน้าต่างของ/ค่าเงิน → กด **F9** ราคาโผล่ข้างของ
 
-> • **F7** = จำรูปในช่อง Ritual/กระเป๋า/stash • **F6** = สลับหน่วยเงิน (divine → exalted → chaos) • **F8** = ตั้งค่า + วิธีใช้ • **Ctrl+Alt+Q** = ปิดโปรแกรม
+> • **F7** = จำรูปในช่อง Ritual/กระเป๋า/stash • **F6** = สลับหน่วยเงิน (divine → exalted → chaos) • **F8** = ตั้งค่า + วิธีใช้ + เปลี่ยนภาษา ไทย/อังกฤษ • **Ctrl+Alt+Q** = ปิดโปรแกรม
 
 ⚙️ **อยากตั้งค่า?** กด F8 หรือเปิดไฟล์ **`Settings - Path Of Everything.exe`** — ถ้ากด F8 แล้วเกมถ่ายภาพหน้าจอแทน ให้ใช้ไฟล์นี้ แล้วเปลี่ยน ปุ่มลัด "เปิดหน้านี้" เป็นปุ่มอื่น
 
@@ -34,8 +48,8 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 - **อยากลบโปรแกรม:** ลบโฟลเดอร์ที่แตก zip + ลบ `%LOCALAPPDATA%\RitualPriceOverlay` = สะอาดหมดจด
 
 **ตอนใช้งาน**
-- ปกติต่อเน็ตที่เดียวคือ **poe.ninja** (HTTPS) เพื่อดึงราคา — ราคารีเฟรชเองทุก 30 นาที (ปรับได้)
-- ต่อเพิ่มเฉพาะเมื่อคุณใช้: กด **F7** = โหลดรูปไอคอนจาก `assets.poe.ninja` / `web.poecdn.com` · กด **F10** = เปิดเว็บตลาดทางการในเบราว์เซอร์ของคุณ โปรแกรมไม่ได้ต่อเว็บนั้นเอง
+- ปกติต่อเน็ตที่เดียวคือเซิร์ฟเวอร์ราคาของโปรแกรม (HTTPS) — ราคาเป็นข้อมูลของ [poe.ninja](https://poe.ninja) อัปเดตเองทุกชั่วโมง
+- ต่อเพิ่มเฉพาะเมื่อคุณใช้: กด **F7** = โหลดรูปไอคอนจาก `web.poecdn.com` (เซิร์ฟเวอร์รูปของ GGG) · กด **ดูรายการขาย** ในหน้าต่างเช็คไอเทม = เปิดเว็บตลาดทางการในเบราว์เซอร์ของคุณ โปรแกรมไม่ได้ต่อเว็บนั้นเอง
 - อ่าน "ภาพหน้าจอ" อย่างเดียว (เหมือนกด print screen) — **ไม่**อ่าน/เขียนหน่วยความจำเกม **ไม่** inject **ไม่**กดปุ่มแทนผู้เล่น → อ่านรายละเอียดที่ [SECURITY.md](https://github.com/{REPO}/blob/{TAG}/SECURITY.md)
 
 ---
@@ -65,7 +79,7 @@ gh attestation verify "{ZIP}" --repo {REPO}
    py -m pip install -r requirements.txt
    ```
 4. (จะลองรันจากซอร์สก่อนก็ได้ ไม่ต้อง build: `py run.py`)
-5. ดับเบิลคลิก **`build-onedir.bat`** → รอสักครู่ → ได้ไฟล์ `dist\Path Of Everything.zip` เหมือนตัวแจกทุกอย่าง
+5. ดับเบิลคลิก **`build-onedir.bat`** → รอสักครู่ → ได้ไฟล์ `dist\Path Of Everything - Overlay for Path of Exile 2.zip` เนื้อหาชุดเดียวกับตัวแจก
    (หรือ `build.bat` = .exe ไฟล์เดียว พกง่ายกว่าแต่โดนแอนตี้ไวรัสเตือนมากกว่า)
 
 ---
