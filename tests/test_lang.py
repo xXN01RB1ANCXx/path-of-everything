@@ -18,12 +18,11 @@ _THAI = re.compile("[\u0e00-\u0e7f]")
 _NOT_UI = {"thai_names.py", "trade_stats.py", "item_text.py", "__main__.py", "scan.py", "help_text.py", "lang.py"}
 # (ไฟล์, ข้อความ): ค่าคงที่ที่ไม่ได้ขึ้นจอตรง ๆ
 _ALLOWED = {
-    "settings.py": {"ภาษา / Language"},
     "app.py": {"พร้อม!", "ลีก ", "กำลัง"},                      # คำขึ้นต้นไว้เช็คชนิดข้อความ
     "client.py": {"item overview ไม่ใช่ JSON object"},           # ลง log เท่านั้น
     "icon_match.py": None, "icons.py": None,                     # ความผิดพลาดภายใน ลง log เท่านั้น
 }
-_PAIRS = ("_TEXT_SCALE_LABELS", "_KINDS")                        # ตารางคู่ (ไทย, อังกฤษ) ที่ส่งเข้า tr(*คู่)
+_PAIRS = ("_TEXT_SCALE_LABELS", "_KINDS", "_STATUS", "_PRICE", "_LISTED", "_LEVELS")                        # ตารางคู่ (ไทย, อังกฤษ) ที่ส่งเข้า tr(*คู่)
 
 
 def _stray_thai(path: str) -> list[str]:
@@ -66,7 +65,7 @@ class TextTests(unittest.TestCase):
             stray = [s for s in _stray_thai(os.path.join(folder, name)) if s not in allowed]
             if name == "settings.py":  # คู่ (ไทย, อังกฤษ, ตัวแปร) ของแถวปุ่มลัด ส่งเข้า row_label
                 stray = [s for s in stray if s not in
-                         ("แสดง / ซ่อนราคา", "สลับหน่วยเงิน", "จำรูปในช่อง", "ค้นตลาด หลัง Ctrl+C", "เปิดหน้านี้")]
+                         ("แสดง / ซ่อนราคา", "สลับหน่วยเงิน", "จำรูปในช่อง", "เช็คไอเทม หลัง Ctrl+C", "เปิดหน้านี้")]
             if name == "app.py":       # last_icons.txt ไว้ไล่ปัญหา
                 stray = [s for s in stray if s not in (" จอง", "จำไม่ได้")]
             self.assertEqual(stray, [], name)
@@ -106,8 +105,46 @@ class EnglishTests(unittest.TestCase):
         a._market_win.winfo_exists.return_value = True
         a._use_language()
         tip, menu = a._tray.relabel.call_args.args
-        self.assertIsNone(_THAI.search(tip + "".join(label for label, _ in menu)))
+        labels = [label for label, _ in menu]
+        self.assertIn("เปลี่ยนเป็นภาษาไทย", labels)  # เมนูกลับเป็นไทย ต้องเป็นตัวไทยเสมอ
+        labels.remove("เปลี่ยนเป็นภาษาไทย")
+        self.assertIsNone(_THAI.search(tip + "".join(labels)))
         a._market_win.destroy.assert_called_once()
+
+    def switching_app(self):
+        a = self.fake_app()
+        a.config.language = "th"
+        a._save_config, a._status = mock.Mock(), mock.Mock()
+        a.overlay, a._leagues, a._settings_win = mock.Mock(), None, None
+        a._popup = a._icon_rows = a._last_rows = None
+        a._showing = False
+        return a
+
+    def test_tray_switches_back_and_forth_and_saves(self):
+        a = self.switching_app()
+        for code in ("en", "th"):
+            a._handle("language", None)
+            self.assertEqual((a.config.language, lang.current()), (code, code))
+        self.assertEqual(a._save_config.call_count, 2)
+
+    def test_same_language_does_nothing(self):
+        a = self.switching_app()
+        a._handle("language", "th")
+        a._save_config.assert_not_called()
+
+    def test_open_settings_page_keeps_unsaved_edits(self):
+        a = self.switching_app()
+        old = a._settings_win = mock.Mock()
+        old.values.return_value = {"toggle_key": "F11", "currency": "chaos"}
+        old.geometry.return_value = "1200x900+-30+40"
+        with mock.patch.object(settings, "open_settings") as opened:
+            a._handle("language", "en")
+        old.destroy.assert_not_called()  # หน้าเดิมอยู่จนหน้าใหม่โชว์
+        self.assertIs(a.overlay.root.after.call_args.args[1], old.destroy)
+        shown = opened.call_args.args[1]
+        self.assertEqual((shown.toggle_key, shown.currency, shown.language), ("F11", "chaos", "en"))
+        self.assertEqual((a.config.toggle_key, a.config.currency), ("F9", "divine"))  # ยังไม่ได้กดบันทึก
+        opened.return_value.geometry.assert_called_once_with("+-30+40")
 
     def test_unfinished_work_keeps_its_status(self):
         for text, stays in (("Reading…", True), ("กำลังอ่าน…", True), ("Ready! 1", False)):

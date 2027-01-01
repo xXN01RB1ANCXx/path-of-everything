@@ -1,4 +1,4 @@
-"""เทสต์ค้นตลาด (F10): อ่านม็อดจากข้อความไอเทม -> ลิงก์เว็บเทรด -> หน้าต่างเลือกม็อด (offline)."""
+"""เทสต์เช็คไอเทม (Ctrl+C / F10): อ่านม็อดจากข้อความไอเทม -> ลิงก์เว็บเทรด -> หน้าต่าง (offline)."""
 
 import base64
 import gzip
@@ -11,10 +11,13 @@ from unittest import mock
 
 from poe_price import app, trade_link
 from poe_price.capture import Monitor
+from poe_price.clip_price import ClipQuote
 from poe_price.config import AppConfig
 from poe_price.item_text import parse_item_text
-from poe_price.trade_link import build_query, build_url, default_picks, match_line, parse_mods, parse_properties
-from poe_price.trade_window import TradeWindow, badge, read_limit, show_limit
+from poe_price.models import PriceEntry, PriceSnapshot
+from poe_price.trade_link import (LISTED, PRICES, STATUSES, Listing, build_query, build_url, default_picks, match_line,
+                                  parse_mods, parse_properties)
+from poe_price.trade_window import TradeWindow, badge, read_limit, sections, show_limit
 
 RING = """Item Class: Rings
 Rarity: Rare
@@ -64,6 +67,24 @@ Grants Skill: Parry
 A story that is not a modifier.
 """
 
+GLOVES = """Item Class: Gloves
+Rarity: Rare
+Test Grip
+Ringmail Gauntlets
+--------
+Armour: 120 (augmented)
+--------
+Item Level: 80
+--------
+{ Suffix Modifier "of the Prefix" (Tier: 4) — Elemental, Fire, Resistance }
++28(26-30)% to Fire Resistance
+{ Desecrated Prefix Modifier "Hybrid" (Tier: 2) — Life, Defences }
+20(18-22)% increased Armour
++30(25-35) to maximum Life
+{ Crafted Prefix Modifier "Blue" (Tier: 3) — Mana }
++50(45-55) to maximum Mana
+"""
+
 LEAGUE = "Test League"
 
 
@@ -89,6 +110,32 @@ class ModTests(unittest.TestCase):
         self.assertIn("explicit.stat_3299347043", life.ids)
         self.assertIn("fractured.stat_3299347043", life.ids)
         self.assertEqual(self.by_text(mods, "Cold").ids, ("implicit.stat_4220027924",))
+
+    def test_prefix_and_suffix(self):
+        _, mods = load(RING)
+        self.assertEqual([m.affix for m in mods], ["", "prefix", "prefix", "suffix", "suffix"])
+        _, mods = load(GLOVES)  # คำว่า Prefix ในชื่อม็อดไม่นับ
+        self.assertEqual([(m.affix, m.continues) for m in mods],
+                         [("suffix", False), ("prefix", False), ("prefix", True), ("prefix", False)])
+        self.assertEqual({m.affix for m in load(SHIELD)[1]}, {""})
+
+    def test_sections_group_the_rows(self):
+        mods = load(GLOVES)[1] + parse_properties(GLOVES)
+        self.assertEqual(sections(mods), [("prefix", [1, 2, 3]), ("suffix", [0]), ("property", [4])])
+        self.assertEqual([name for name, _ in sections(load(RING)[1])], ["", "prefix", "suffix"])
+        self.assertEqual(sections(load(SHIELD)[1]), [("", [0, 1, 2, 3])])
+
+    def test_roll_quality_from_the_range(self):
+        _, mods = load(RING)
+        self.assertEqual([m.roll and round(m.roll) for m in mods], [50, 22, 79, 67, None])
+        for text, want in (("+9(7-13)% to Chaos Resistance", 33), ("+115 to maximum Life", None),
+                           ("25(15-25)% reduced Attribute Requirements", 100),
+                           ("25(25-15)% reduced Attribute Requirements", 100),
+                           ("Adds 2(1-3) to 8(8-10) Fire damage to Attacks", 25),
+                           ("-15(-20--10)% to Fire Resistance", 50)):
+            mod = match_line(text, "explicit", "Rings")
+            self.assertEqual(mod.roll and round(mod.roll), want, text)
+            self.assertNotIn("(", mod.text)
 
     def test_catalyst_quality_is_added(self):
         _, mods = load(RING)
@@ -143,7 +190,7 @@ class ModTests(unittest.TestCase):
 class QueryTests(unittest.TestCase):
     def test_rare_is_searched_by_category_or_base(self):
         item, mods = load(RING)
-        query = build_query(item, [(mods[0], 20.0)])
+        query = build_query(item, [(mods[0], 20.0, None)])
         self.assertEqual(query["filters"]["type_filters"]["filters"]["category"]["option"], "accessory.ring")
         self.assertEqual(query["stats"][0]["filters"],
                          [{"id": "implicit.stat_4220027924", "value": {"min": 20}}])
@@ -153,20 +200,35 @@ class QueryTests(unittest.TestCase):
 
     def test_same_mod_from_any_source_counts(self):
         item, mods = load(RING)
-        group = build_query(item, [(mods[2], 115.0)])["stats"][1]
+        group = build_query(item, [(mods[2], 115.0, None)])["stats"][1]
         self.assertEqual((group["type"], group["value"]), ("count", {"min": 1}))
 
     def test_unique_is_searched_by_name_with_explicit_mods(self):
         item, mods = load(SHIELD)
-        query = build_query(item, [(mods[2], 79.0), (parse_properties(SHIELD)[0], 1000.0)])
+        query = build_query(item, [(mods[2], 79.0, None), (parse_properties(SHIELD)[0], 1000.0, None)])
         self.assertEqual((query["name"], query["type"]), ("Test Ward", "Sigil Crest Shield"))
         ids = [f["id"] for group in query["stats"] for f in group["filters"]]
         self.assertTrue(ids and all(i.startswith("explicit.") for i in ids))
         self.assertEqual(query["filters"]["equipment_filters"]["filters"], {"es": {"min": 1000}})
 
+    def test_min_and_max(self):
+        item, mods = load(RING)
+        query = build_query(item, [(mods[0], 20.0, 27.5)])
+        self.assertEqual(query["stats"][0]["filters"][0]["value"], {"min": 20, "max": 27.5})
+
+    def test_listing_filters(self):
+        item, _ = load(RING)
+        query = build_query(item, [])
+        self.assertEqual(query["status"], {"option": "securable"})
+        self.assertNotIn("trade_filters", query["filters"])
+        query = build_query(item, [], listing=Listing("online", "divine", "1day"))
+        self.assertEqual(query["status"], {"option": "online"})
+        self.assertEqual(query["filters"]["trade_filters"]["filters"],
+                         {"price": {"option": "divine"}, "indexed": {"option": "1day"}})
+
     def test_link_carries_the_query(self):
         item, mods = load(RING)
-        query = build_query(item, [(mods[0], None)])
+        query = build_query(item, [(mods[0], None, None)])
         with mock.patch("socket.socket", side_effect=AssertionError("network")):
             url = build_url(LEAGUE, query)
         self.assertTrue(url.startswith("https://www.pathofexile.com/trade2/search/poe2/Test%20League/"))
@@ -201,21 +263,99 @@ class WindowTests(unittest.TestCase):
 
     def test_opens_with_ticked_mods_and_edited_limit(self):
         win = self.window(RING)
-        self.assertEqual(win.limits[2].get(), "104")
-        win.limits[2].set("90")
+        self.assertEqual((win.lows[2].get(), win.highs[2].get()), ("104", ""))
+        win.lows[2].set("90")
+        win.highs[2].set("110")
         win.open_site()
         limits = [f.get("value") for group in self.opened[0]["stats"] for f in group["filters"]]
-        self.assertIn({"min": 90}, limits)
+        self.assertIn({"min": 90, "max": 110}, limits)
+
+    def texts(self, widget):
+        found = [str(widget.cget("text"))] if "text" in widget.keys() else []
+        return found + [text for child in widget.winfo_children() for text in self.texts(child)]
+
+    def test_prefix_and_suffix_headings(self):
+        shown = self.texts(self.window(GLOVES))
+        rows = [shown.index(text) for text in ("PREFIX", "2 ม็อด", "+30 to maximum Life", "+50 to maximum Mana", "SUFFIX",
+                                               "1 ม็อด", "+28% to Fire Resistance", "ค่ารวมของชิ้นนี้")]
+        self.assertEqual(rows, sorted(rows))
+        self.assertIn("+ T2 desecrated", shown)
+        self.assertNotIn("PREFIX", self.texts(self.window(SHIELD)))
+
+    def test_reordered_rows_still_filter_their_own_mod(self):
+        win = self.window(GLOVES)
+        for i, tick in enumerate(win.ticks):
+            tick.set(i == 0)  # suffix: มาก่อนในข้อความ แต่โชว์ทีหลัง
+        win.open_site()
+        ids = [f["id"] for group in self.opened[0]["stats"] for f in group["filters"]]
+        self.assertIn("explicit.stat_3372524247", ids)  # Fire Resistance
+
+    def test_short_text_explains_how_to_get_the_split(self):
+        short = "\n".join(line for line in RING.splitlines() if not line.startswith("{"))
+        self.assertTrue(any("Advanced Item Descriptions" in text for text in self.texts(self.window(short))))
+        self.assertFalse(any("Advanced Item Descriptions" in text for text in self.texts(self.window(RING))))
+
+    def test_reduced_mod_fills_the_max_box(self):
+        win = self.window(SHIELD)
+        self.assertEqual((win.lows[3].get(), win.highs[3].get()), ("", "-18"))
+
+    def test_min_above_max_opens_nothing(self):
+        win = self.window(RING)
+        win.highs[2].set("50")
+        win.open_site()
+        self.assertEqual(self.opened, [])
+
+    def test_chosen_listing_filters_go_into_the_link(self):
+        win = self.window(SHIELD)
+        for (codes, box), code in zip(win._choices, ("any", "chaos", "3days")):
+            box.current(codes.index(code))
+            win._choose(mock.Mock(widget=box))
+        win.open_site()
+        self.assertEqual(win.listing, Listing("any", "chaos", "3days"))
+        self.assertEqual(self.opened[0]["status"], {"option": "any"})
+
+    def test_every_listing_choice_has_a_label(self):
+        from poe_price import trade_window
+
+        for codes, names in ((STATUSES, trade_window._STATUS), (PRICES, trade_window._PRICE),
+                             (LISTED, trade_window._LISTED)):
+            self.assertEqual(set(codes), set(names))
+
+    def test_price_box(self):
+        entry = PriceEntry(2.0, 600.0, 50.0, listings=1053, trend=(0.0, -50.0, 0.0))
+        win = self.window(SHIELD)
+        win.show_price(ClipQuote("Test Ward", entry), "chaos", 0)
+        self.assertEqual(win.price.cget("text"), "≈ 50 chaos")
+        self.assertEqual(win.others.cget("text"), "=  2 divine  ·  600 exalted")
+        self.assertIn("25 – 50 chaos", win.week.cget("text"))
+        self.assertIn("1,053", win.trust.cget("text"))
+        win.show_price(ClipQuote("Test Ward", None, note="no data"), "chaos", None)
+        self.assertEqual((win.price.cget("text"), win.week.cget("text"), win.trust.cget("text")), ("no data", "", ""))
+
+    def test_rare_says_there_is_no_price(self):
+        win = self.window(RING)
+        win.show_price(ClipQuote("Test Loop", None), "chaos", None)
+        self.assertNotIn("≈", win.price.cget("text"))
+        self.assertIn("rare / magic", win.price.cget("text"))
+
+    def test_opens_beside_the_game_panel_under_the_mouse(self):
+        monitor = Monitor(0, 0, 1920, 1080)
+        for x, check in ((1700, lambda left, right: right <= 1920 - 669), (200, lambda left, right: left >= 669)):
+            win = self.window(RING)
+            with mock.patch.object(win, "geometry") as geometry:
+                win.place(x, 500, monitor)
+            left = int(geometry.call_args.args[0].split("+")[1])
+            self.assertTrue(check(left, left + win.winfo_reqwidth()), (x, left))
 
     def test_exact_refills_the_limits(self):
         win = self.window(RING)
         win.broad.set(False)
         win.fill_limits()
-        self.assertEqual(win.limits[2].get(), "115")
+        self.assertEqual(win.lows[2].get(), "115")
 
     def test_bad_number_or_nothing_ticked_opens_nothing(self):
         win = self.window(RING)
-        win.limits[2].set("many")
+        win.lows[2].set("many")
         win.open_site()
         for tick in win.ticks:
             tick.set(False)
@@ -268,12 +408,74 @@ class MarketKeyTests(unittest.TestCase):
         win.raise_up.assert_called_once_with()
         win.destroy.assert_not_called()
 
+    def test_window_of_another_item_is_replaced(self):
+        old = self.app._market_win = mock.Mock(key=RING, league=self.app.config.league, listing=Listing("any"))
+        self.app._last_item = (parse_item_text(SHIELD), SHIELD)
+        with self.opening() as opened:
+            self.app._open_market()
+        old.destroy.assert_called_once_with()
+        self.assertEqual(opened.call_args.kwargs["listing"], Listing("any"))  # ตัวกรองที่เลือกไว้ตามมาด้วย
+        self.assertTrue(opened.call_args.kwargs["focus"])
+
+    def opening(self):
+        self.app.overlay = mock.Mock()
+        self.app._follow_game = mock.Mock()
+        self.app.repo = mock.Mock(snapshot=PriceSnapshot({}, {}, fetched_at=0.0))
+        return mock.patch("poe_price.trade_window.open_trade_window")
+
+    def copy(self, text):
+        self.app._hide_all, self.app._render_popup = mock.Mock(), mock.Mock()
+        with self.opening() as opened:
+            self.app.overlay.root.clipboard_get.return_value = text
+            self.app._on_clipboard()
+        return opened
+
+    def test_copied_item_opens_the_window_without_taking_the_keyboard(self):
+        opened = self.copy(RING)
+        self.assertFalse(opened.call_args.kwargs["focus"])
+        self.app._render_popup.assert_not_called()
+        self.assertFalse(self.app._watching)
+
+    def test_copying_the_same_item_again_keeps_the_edits(self):
+        win = self.app._market_win = mock.Mock(key=RING)
+        self.copy(RING).assert_not_called()
+        win.destroy.assert_not_called()
+        win.winfo_viewable.return_value = False  # ซ่อนอยู่ = เปิดใหม่ตรงที่เมาส์อยู่
+        self.copy(RING).assert_called_once()
+
+    def test_small_label_for_currency_or_when_turned_off(self):
+        self.copy("Item Class: Stackable Currency\nRarity: Currency\nDivine Orb\n--------\nStack Size: 1/10"
+                  ).assert_not_called()
+        self.app._render_popup.assert_called_once_with()
+        self.app.config.card_on_copy = False
+        self.copy(RING).assert_not_called()
+        self.app._render_popup.assert_called_once_with()
+
+    def press(self, inside, escaped=False, game=True):
+        win = self.app._market_win = mock.Mock(covers=mock.Mock(return_value=inside))
+        self.app._showing, self.app._watching = False, True
+        with mock.patch("poe_price.clipboard.pressed", side_effect=lambda vk: (vk == 1) != escaped), \
+                mock.patch("poe_price.clipboard.cursor_pos", return_value=(5, 5)), \
+                mock.patch("poe_price.capture.game_in_foreground", return_value=game):
+            self.app._drop_stale_labels()
+        return win.withdraw.called
+
+    def test_click_or_escape_in_the_game_hides_the_window(self):
+        self.assertTrue(self.press(inside=False))
+        self.assertTrue(self.press(inside=True, escaped=True))
+        self.assertFalse(self.press(inside=True))
+        self.assertFalse(self.press(inside=False, game=False))  # ไปคลิกโปรแกรมอื่น
+
     def load_config(self, data):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "config.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f)
             return AppConfig.load(path)
+
+    def test_opening_on_copy_can_be_turned_off(self):
+        self.assertTrue(self.load_config({}).card_on_copy)
+        self.assertFalse(self.load_config({"card_on_copy": False}).card_on_copy)
 
     def test_old_config_gets_a_free_key(self):
         self.assertEqual(self.load_config({}).market_key, "F10")

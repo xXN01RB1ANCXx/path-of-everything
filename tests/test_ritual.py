@@ -6,7 +6,7 @@ from unittest import mock
 from poe_price.app import App
 from poe_price.capture import Capture
 from poe_price.icon_match import CELL, Grid, _has_frame
-from poe_price.icon_scan import IconRow, _groups, fix_tier, pick_grids
+from poe_price.icon_scan import IconRow, _groups, doubtful, fix_tier, pick_grids
 from poe_price.icon_text import DIGITS, read_count, read_tier
 from poe_price.models import PriceEntry
 from poe_price.overlay import Overlay
@@ -126,7 +126,15 @@ class StackTests(unittest.TestCase):
         self.assertEqual(fix_tier(other, 1), other)
 
     def test_touching_cells_are_one_unknown_item(self):
-        self.assertEqual(_groups([(1, 1), (0, 0), (0, 1), (5, 5)]), [(0, 0), (5, 5)])
+        groups = _groups([(1, 1), (0, 0), (0, 1), (5, 5)])
+        self.assertEqual([g[0] for g in groups], [(0, 0), (5, 5)])  # ? อยู่ช่องแรก
+        self.assertEqual([sorted(g) for g in groups], [[(0, 0), (0, 1), (1, 1)], [(5, 5)]])
+
+    def test_weak_match_without_its_stack_number_is_not_believed(self):
+        self.assertTrue(doubtful(0.802, None, False))   # รองเท้าที่เคยขึ้นราคา Breach Splinter
+        self.assertFalse(doubtful(0.802, 1, False))     # เห็นเลขจำนวน
+        self.assertFalse(doubtful(0.802, None, True))   # ชิ้นที่จองไว้ กรอบทับเลข
+        self.assertFalse(doubtful(0.972, None, False))  # รูปตรงชัดเจน
 
 
 class GridChoiceTests(unittest.TestCase):
@@ -151,8 +159,9 @@ class GridChoiceTests(unittest.TestCase):
 class StaleLabelTests(unittest.TestCase):
     """คลิกที่เปลี่ยนชุดของ -> เก็บป้าย. พิกัดปุ่มวัดจากหน้าต่าง Favours จริงบนจอ 1080p."""
 
-    def click(self, x, y, clicked=True, escaped=False, game=True, popup=None, rows=True):
+    def click(self, x, y, clicked=True, escaped=False, game=True, popup=None, rows=True, rumours=False):
         app = App.__new__(App)
+        app._showing, app._rumours = True, rumours
         app._popup, app._icon_rows, app._watching = popup, [row("x", 1, area=(307, 267, 632, 527))] if rows else None, True
         app.overlay = mock.Mock(local=lambda a, b: (a, b))
         app._hide_all = mock.Mock()
@@ -178,9 +187,30 @@ class StaleLabelTests(unittest.TestCase):
     def test_any_click_clears_a_ctrl_c_label(self):
         self.assertTrue(self.click(330, 290, popup=object(), rows=False))
 
+    def test_any_click_or_escape_clears_f9_prices(self):
+        """คลิกแถวรางวัล Runeshape แล้วหน้าต่างปิด ป้ายเคยลอยค้างอยู่บนแมพ."""
+        self.assertTrue(self.click(480, 180, rows=False))  # บนแถวรางวัล
+        self.assertTrue(self.click(558, 53, rows=False))   # ปุ่มปิดหน้าต่าง
+        self.assertTrue(self.click(480, 180, clicked=False, escaped=True, rows=False))
+        self.assertFalse(self.click(480, 180, clicked=False, rows=False))
+        self.assertFalse(self.click(480, 180, game=False, rows=False))
+
+    def test_rumour_table_stays_while_choosing_a_map(self):
+        self.assertFalse(self.click(900, 500, rows=False, rumours=True))
+        self.assertTrue(self.click(900, 500, clicked=False, escaped=True, rows=False, rumours=True))
+        self.assertTrue(self.click(900, 500, popup=object(), rows=False, rumours=True))  # ป้าย Ctrl+C มาแทนแล้ว
+
+    def test_new_f9_result_ignores_the_press_before_it(self):
+        app = App.__new__(App)
+        app._watching, app._render_rows = True, mock.Mock()
+        app._handle("show", [])
+        self.assertTrue(app._showing)
+        self.assertFalse(app._watching)
+
     def test_keys_are_not_asked_when_nothing_is_shown(self):
         app = App.__new__(App)
         app._popup = app._icon_rows = None
+        app._showing = False
         with mock.patch("poe_price.clipboard.pressed") as pressed:
             app._drop_stale_labels()
         pressed.assert_not_called()
@@ -188,6 +218,7 @@ class StaleLabelTests(unittest.TestCase):
     def test_press_from_before_the_labels_is_ignored(self):
         app = App.__new__(App)
         app._popup, app._icon_rows, app._hide_all = None, [row("x", 1)], mock.Mock()
+        app._showing = True
         with mock.patch("poe_price.clipboard.pressed", return_value=True):
             app._drop_stale_labels()
         app._hide_all.assert_not_called()
@@ -247,6 +278,13 @@ class TooltipTests(unittest.TestCase):
         self.assertEqual(self.hover(400, 300, [tall]), (True, True))
         self.assertEqual(self.hover(300 + 52 * 10 + 5, 270, [row("omen", 1, at=(10, 0))]), (True, True))
         self.assertEqual(self.hover(1275, 600, [row("omen", 1, area=BAG)]), (True, True))
+
+    def test_every_cell_of_an_unknown_group_counts(self):
+        # Omen ที่จำไม่ได้เรียงกันหลายช่องมี ? ตัวเดียว แต่เกมเปิดกล่องข้อมูลได้ทุกช่อง
+        group = IconRow(300, 260, 52, 52, (), (), 0.0, area=RITUAL, spots=((300, 260), (300, 312), (300, 364)))
+        self.assertEqual(self.hover(310, 380, [group]), (True, False))
+        self.assertIsNone(self.hover(310, 420, [group]))
+        self.assertIsNone(self.hover(360, 380, [group]))
 
     def test_everything_comes_back_when_the_mouse_leaves(self):
         self.assertEqual(self.hover(700, 270, [row("omen", 1)], before=(True, True)), (False, False))

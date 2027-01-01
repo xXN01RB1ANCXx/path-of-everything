@@ -54,6 +54,31 @@ class TestTheme(unittest.TestCase):
             finally:
                 root.destroy()
 
+    def test_window_stays_invisible_until_revealed(self):
+        # ไม่งั้นเห็นกล่องขาวเปล่าวูบหนึ่งทุกครั้งที่เปิด. หน้าต่างที่ปิดก่อนถึงเวลาโชว์ต้องไม่ error
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("no display")
+        root.withdraw()
+        errors = []
+        root.report_callback_exception = lambda *e: errors.append(e)
+        try:
+            win, closed = tk.Toplevel(root), tk.Toplevel(root)
+            for w in (win, closed):
+                w.withdraw()
+                theme.dress(w)
+                self.assertEqual(float(w.attributes("-alpha")), 0)
+                theme.reveal(w)
+            closed.destroy()
+            done = tk.BooleanVar(root)
+            root.after(theme.SHOW_MS + 50, done.set, True)
+            root.wait_variable(done)
+            self.assertEqual(float(win.attributes("-alpha")), 1)
+            self.assertEqual(errors, [])
+        finally:
+            root.destroy()
+
     def test_banner_name_fits_narrow_window(self):
         try:
             root = tk.Tk()

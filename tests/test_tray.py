@@ -4,7 +4,7 @@ import struct
 import unittest
 from unittest import mock
 
-from poe_price import app, tray
+from poe_price import __version__, app, tray
 from poe_price.overlay import app_icon_file
 
 
@@ -87,8 +87,8 @@ class AppTrayTests(unittest.TestCase):
         icon = a._make_tray()
         for _, action in icon._menu:
             action()
-        self.assertEqual([c.args[0][0] for c in a.queue.put.call_args_list], ["settings", "quit"])
-        self.assertLessEqual(len(icon._tip), tray._TIP_MAX)
+        self.assertEqual([c.args[0][0] for c in a.queue.put.call_args_list], ["settings", "language", "quit"])
+        self.assertEqual(icon._tip, f"Path Of Everything v{__version__}")
 
     def test_icon_is_removed_even_if_the_app_crashes(self):
         a = self.make_app()

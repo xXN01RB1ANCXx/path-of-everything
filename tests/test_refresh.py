@@ -1,145 +1,140 @@
-"""เทสต์รอบดึงราคา: ราคาไม่ปนลีก, หมวดที่พลาดใช้ราคาเดิม, ลองใหม่, ตั้งรอบเวลาได้ (offline)."""
+"""เทสต์รอบดึงราคา: ราคาไม่ปนลีก, หมวดที่ขาดใช้ราคาเดิม, ชั่วโมงละครั้ง, ลองใหม่เมื่อพลาด (offline)."""
 
 import threading
+import time
 import unittest
 from unittest import mock
 
 from poe_price import repository
-from poe_price.client import PriceFetchError
+from poe_price.client import PriceFeed, PriceFetchError
 from poe_price.models import PriceEntry
-from poe_price.repository import RETRY_SECONDS, PriceRepository
+from poe_price.repository import FRESH_SECONDS, MIN_SECONDS, PriceRepository
 
 TYPES = ("Currency", "Runes")
 
 
-class FakeNinja:
+class FakeServer:
     def __init__(self):
-        self.down: set[str] = set()
-        self.calls: list[tuple[str, str]] = []
+        self.missing: set[str] = set()
+        self.down = False
+        self.age = 0.0
+        self.value = 1.0
 
-    def __call__(self, league, exchange_type, timeout):
-        self.calls.append((league, exchange_type))
-        if exchange_type in self.down:
-            raise PriceFetchError(f"{exchange_type}: HTTP 503")
-        return {f"{league} {exchange_type}".lower(): PriceEntry(1.0, 1.0, 1.0)}
+    def __call__(self, league, timeout):
+        if self.down:
+            raise PriceFetchError("HTTP 503")
+        return PriceFeed(time.time() - self.age, {t: {f"{league} {t}".lower(): PriceEntry(self.value, 1.0, 1.0)}
+                                                  for t in TYPES if t not in self.missing})
 
 
 class RefreshTests(unittest.TestCase):
     def setUp(self):
-        self.ninja = FakeNinja()
-        patch = mock.patch.object(repository, "fetch_type", self.ninja)
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.server = FakeServer()
+        for patch in (mock.patch.object(repository, "fetch_prices", self.server),
+                      mock.patch.object(repository.random, "uniform", lambda low, high: low)):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.repo = PriceRepository("old", types=TYPES)
         self.addCleanup(self.repo.stop)
 
     def keys(self):
         return sorted(self.repo.snapshot.prices)
 
-    def test_failed_category_keeps_previous_prices(self):
+    def test_missing_category_keeps_previous_prices(self):
         self.repo.fetch()
-        self.ninja.down = {"Currency"}
+        self.server.missing = {"Currency"}
         snap = self.repo.fetch()
         self.assertEqual(self.keys(), ["old currency", "old runes"])
         self.assertEqual(snap.failed, ("Currency",))
 
     def test_total_failure_keeps_prices_and_their_time(self):
         before = self.repo.fetch()
-        self.ninja.down = set(TYPES)
-        snap = self.repo.fetch()
-        self.assertEqual((snap.prices, snap.fetched_at, snap.failed),
-                         (before.prices, before.fetched_at, TYPES))
+        for broken in ({"down": True}, {"missing": set(TYPES)}):
+            with self.subTest(broken=broken), mock.patch.multiple(self.server, **broken):
+                snap = self.repo.fetch()
+                self.assertEqual((snap.prices, snap.fetched_at, snap.failed),
+                                 (before.prices, before.fetched_at, TYPES))
 
     def test_changing_league_never_shows_old_prices(self):
         self.repo.fetch()
-        self.ninja.down = set(TYPES)
+        self.server.down = True
         self.repo.league = "new"
         self.assertEqual(self.keys(), [])
         self.repo.fetch()
         self.assertEqual(self.keys(), [])
 
-    def test_late_result_of_old_league_is_dropped(self):
+    def slow_first_round(self, between):
+        """รอบแรกค้างอยู่กลางทาง ระหว่างนั้นทำ between() แล้วค่อยปล่อยให้จบ."""
         started, release = threading.Event(), threading.Event()
 
-        def slow(league, exchange_type, timeout):
-            if league == "old":
+        def slow(league, timeout):
+            feed = self.server(league, timeout)
+            if not started.is_set():
                 started.set()
                 release.wait(5)
-            return self.ninja(league, exchange_type, timeout)
+            return feed
 
-        with mock.patch.object(repository, "fetch_type", slow):
+        with mock.patch.object(repository, "fetch_prices", slow):
             worker = threading.Thread(target=self.repo.fetch)
             worker.start()
             self.assertTrue(started.wait(5))
+            between()
+            release.set()
+            worker.join(5)
+
+    def test_late_result_of_old_league_is_dropped(self):
+        def switch():
             self.repo.league = "new"
             self.repo.fetch()
-            release.set()
-            worker.join(5)
+
+        self.slow_first_round(switch)
         self.assertEqual(self.keys(), ["new currency", "new runes"])
 
-    def test_quick_retry_does_not_discard_slower_full_round(self):
-        # รอบเต็มเริ่มก่อนแต่ช้า, รอบลองใหม่เฉพาะ Runes เริ่มทีหลังแต่เสร็จก่อน
-        both_waiting, release = threading.Barrier(3), threading.Event()
-        retrying = []
+    def test_late_round_does_not_overwrite_a_newer_one(self):
+        def newer():
+            self.server.value = 2.0
+            self.repo.fetch()
 
-        def fetch(league, exchange_type, timeout):
-            if retrying:
-                return {exchange_type.lower(): PriceEntry(2.0, 2.0)}
-            both_waiting.wait(5)
-            release.wait(5)
-            return {exchange_type.lower(): PriceEntry(1.0, 1.0)}
+        self.slow_first_round(newer)
+        self.assertEqual(self.repo.snapshot.prices["old runes"].divine_value, 2.0)
 
-        with mock.patch.object(repository, "fetch_type", fetch):
-            worker = threading.Thread(target=self.repo.fetch)
-            worker.start()
-            both_waiting.wait(5)
-            retrying.append(True)
-            self.repo.fetch(("Runes",))
-            release.set()
-            worker.join(5)
-        prices = self.repo.snapshot.prices
-        self.assertEqual(prices["runes"].divine_value, 2.0)      # ผลใหม่กว่าไม่ถูกทับ
-        self.assertIn("currency", prices)                        # รอบเต็มไม่ถูกทิ้ง
+    def test_next_round_comes_after_the_servers_hourly_one(self):
+        self.repo.refresh()
+        self.assertAlmostEqual(self.repo._timer.interval, FRESH_SECONDS, delta=2)
+        self.server.age = 1800
+        self.repo.refresh()
+        self.assertAlmostEqual(self.repo._timer.interval, FRESH_SECONDS - 1800, delta=2)
+        self.server.age = 5 * 3600  # เซิร์ฟเวอร์ไม่มีของใหม่ -> ไม่ถามถี่
+        self.repo.refresh()
+        self.assertEqual(self.repo._timer.interval, MIN_SECONDS)
 
-    def test_retry_only_asks_for_failed_categories(self):
-        self.ninja.down = {"Runes"}
-        self.repo.start_auto_refresh(300)
-        self.assertLessEqual(self.repo._timer.interval, RETRY_SECONDS)
-        self.ninja.down, self.ninja.calls = set(), []
-        self.repo._tick()
-        self.assertEqual(self.ninja.calls, [("old", "Runes")])
-        self.assertEqual(self.keys(), ["old currency", "old runes"])
-        self.assertGreater(self.repo._timer.interval, 290)
+    def test_missing_category_does_not_ask_again_early(self):
+        self.server.missing = {"Runes"}
+        self.repo.refresh()
+        self.assertAlmostEqual(self.repo._timer.interval, FRESH_SECONDS, delta=2)
 
     def test_retry_backs_off_but_not_past_the_normal_round(self):
-        self.ninja.down = {"Runes"}
-        self.repo.start_auto_refresh(300)
-        waits = [self.repo._timer.interval]
-        for _ in range(3):
-            self.repo._tick()
+        self.server.down = True
+        waits = []
+        for _ in range(9):
+            self.repo.refresh()
             waits.append(self.repo._timer.interval)
         self.assertEqual(waits[:3], [60, 120, 240])
-        self.assertLessEqual(waits[3], 300)
+        self.assertEqual(waits[-1], FRESH_SECONDS)
+        self.server.down = False
+        self.repo.refresh()
+        self.assertEqual(self.repo._retries, 0)
 
-    def test_full_round_when_due_even_if_one_category_keeps_failing(self):
-        self.ninja.down = {"Runes"}
-        self.repo.start_auto_refresh(300)
-        self.repo._full_at -= 300
-        self.ninja.calls = []
-        self.repo._tick()
-        self.assertEqual(sorted(t for _, t in self.ninja.calls), sorted(TYPES))
-
-    def test_new_interval_replaces_running_timer(self):
-        self.repo.start_auto_refresh(600)
+    def test_manual_refresh_replaces_the_running_timer(self):
+        self.repo.refresh()
         old = self.repo._timer
-        self.repo.set_refresh_interval(300)
+        self.repo.refresh()
         self.assertTrue(old.finished.is_set())  # ตัวเดิมถูกยกเลิก
-        self.assertTrue(290 < self.repo._timer.interval <= 300)
 
     def test_stopped_repo_does_not_schedule_again(self):
-        self.repo.start_auto_refresh(300)
+        self.repo.refresh()
         self.repo.stop()
-        self.repo._tick()
+        self.repo.refresh()
         self.assertIsNone(self.repo._timer)
 
 

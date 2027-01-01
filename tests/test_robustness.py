@@ -38,13 +38,11 @@ class ConfigTests(unittest.TestCase):
         }).encode())
         self.assertEqual(cfg, AppConfig(league="Standard"))
 
-    def test_refresh_minutes_must_be_an_offered_choice(self):
-        for saved, used in ((10, 10), (60, 60), (1, 30), (7, 30), (None, 30)):
-            with self.subTest(saved=saved):
-                self.assertEqual(self.load(json.dumps({"refresh_minutes": saved}).encode()).refresh_minutes, used)
+    def test_setting_removed_from_the_program_is_ignored(self):
+        self.assertEqual(self.load(b'{"refresh_minutes": 10}'), AppConfig())
 
     def test_save_round_trip(self):
-        cfg = AppConfig(league="ลีกทดสอบ", refresh_minutes=15, region=(1, 2, 3, 4))
+        cfg = AppConfig(league="ลีกทดสอบ", region=(1, 2, 3, 4))
         cfg.save(self.path)
         self.assertEqual(AppConfig.load(self.path), cfg)
 
@@ -129,8 +127,8 @@ class RefetchTextTests(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_reports_what_really_happened(self):
-        self.assertIn("ดึงราคาใหม่แล้ว", self.text(3, ()))
-        self.assertIn("พลาด 1 หมวด", self.text(3, ("A",)))
+        self.assertIn("ได้ราคาล่าสุดแล้ว", self.text(3, ()))
+        self.assertIn("ขาด 1 หมวด", self.text(3, ("A",)))
         self.assertIn("ใช้ราคาเดิม", self.text(3, ("A", "B")))
         self.assertIn("ไม่ได้", self.text(0, ("A", "B")))
 

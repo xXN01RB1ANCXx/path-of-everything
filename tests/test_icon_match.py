@@ -10,7 +10,7 @@ from poe_price.client import parse_item_response, parse_response
 from poe_price.config import AppConfig
 from poe_price.icon_match import CELL, COARSE, Grid, IconLibrary, IconTemplate, find_grids, match_grid, shrink
 from poe_price.icon_scan import IconRow, crop, fmt_compact, icon_index, pick_grids, scan_icons
-from poe_price.icons import IconStore, allowed, cell_shape, download
+from poe_price.icons import IconStore, allowed, cell_shape, download, pad_corner
 from poe_price.models import PriceEntry, PriceSnapshot
 
 
@@ -153,6 +153,36 @@ class TestMatchGrid(unittest.TestCase):
         hits = match_grid(s.pixels, s.w, s.h, Grid(22, 29, 12, 6), self.library)
         self.assertEqual([h.icons for h in hits], [("small1",)])
 
+    def test_diagonal_offset_does_not_lose_items(self):
+        """ตารางที่วัดเหลื่อมเฉียง 2 พิกเซล: เดิมของหลุดไปเงียบ ๆ เพราะลองเลื่อนแค่แนวตรง."""
+        icons = [make_icon(f"omen{n}", seed=n) for n in range(24)]
+        s = Screen(440, 120)
+        s.grid(20, 30, 12, 2, [(icon, n % 12, n // 12) for n, icon in enumerate(icons)])
+        for dx, dy in ((2, 2), (-2, 2), (2, -2), (-2, -2)):
+            with self.subTest(dx=dx, dy=dy):
+                hits = match_grid(s.pixels, s.w, s.h, Grid(20 - dx, 30 - dy, 12, 2), IconLibrary(icons))
+                found = {round((h.y - 30) / CELL) * 12 + round((h.x - 20) / CELL): h.icons for h in hits}
+                self.assertEqual(found, {n: (f"omen{n}",) for n in range(24)})
+
+    def test_the_wider_search_does_not_pick_between_two_lookalikes(self):
+        """ของที่ไม่มีในฐานราคา แต่คล้ายสองรูปพอ ๆ กัน: รอบค้นกว้างเคยเลือกมาหนึ่งชื่อแล้วใส่ราคาผิด."""
+        stranger = make_icon("stranger", seed=500)
+
+        def lookalike(key, seed, share):
+            other = make_icon(key, seed=seed)
+            mixed = (round(a * (1 - share) + b * share) if k % 4 < 3 else a
+                     for k, (a, b) in enumerate(zip(stranger.pixels, other.pixels)))
+            return IconTemplate(key, 1, 1, bytes(mixed))
+
+        library = IconLibrary([lookalike("near", 501, 0.33), lookalike("nearly", 502, 0.35)])
+        s = Screen(440, 260)
+        s.grid(20, 30, 12, 6, [(stranger, 3, 2)])
+        for dx, dy in ((2, 2), (-2, 2), (2, -2), (-2, -2)):
+            with self.subTest(dx=dx, dy=dy):
+                missed = []
+                hits = match_grid(s.pixels, s.w, s.h, Grid(20 - dx, 30 - dy, 12, 6), library, missed)
+                self.assertEqual(([h.icons for h in hits], missed), ([], [(3, 2)]))
+
     def test_more_identical_icons_than_the_shortlist_are_all_reported(self):
         base = self.icons[0]
         twins = [IconTemplate(f"twin{n}", 1, 1, base.pixels) for n in range(12)]
@@ -237,17 +267,19 @@ class TestIconPrices(unittest.TestCase):
 
 
 class TestIconLinks(unittest.TestCase):
-    def test_exchange_and_unique_responses_keep_icon(self):
-        ex = parse_response('{"items":[{"id":"a","name":"Chaos Orb","image":"u1"}],'
-                            '"lines":[{"id":"a","primaryValue":1}]}')
-        self.assertEqual(ex["chaos orb"].icon, "u1")
+    def test_exchange_icons_come_from_ggg_not_from_the_price_data(self):
+        ex = parse_response('{"items":[{"id":"a","name":"Chaos Orb","image":"u1"},{"id":"b","name":"Not In List"}],'
+                            '"lines":[{"id":"a","primaryValue":1},{"id":"b","primaryValue":1}]}')
+        self.assertTrue(allowed(ex["chaos orb"].icon))
+        self.assertIsNone(ex["not in list"].icon)
+
+    def test_unique_icons_come_with_the_prices(self):
         un = parse_item_response('{"lines":[{"name":"Indigon","baseType":"Tiara","icon":"u2","primaryValue":1}]}')
         self.assertEqual({e.icon for e in un.values()}, {"u2"})
 
-    def test_only_two_https_hosts_are_allowed(self):
-        self.assertTrue(allowed("https://assets.poe.ninja/a.webp"))
+    def test_only_the_ggg_image_host_is_allowed(self):
         self.assertTrue(allowed("https://web.poecdn.com/a.png"))
-        for bad in ("http://web.poecdn.com/a.png", "https://evil.com/a.png", "file:///c:/a.png",
+        for bad in ("https://assets.poe.ninja/a.webp", "http://web.poecdn.com/a.png", "https://evil.com/a.png", "file:///c:/a.png",
                     "https://web.poecdn.com.evil.com/a.png", "https://web.poecdn.com@evil.com/a.png"):
             self.assertFalse(allowed(bad))
             with self.assertRaises(ValueError):
@@ -255,12 +287,17 @@ class TestIconLinks(unittest.TestCase):
 
     def test_cell_shape(self):
         for size, want in {(47, 47): (1, 1), (94, 141): (2, 3), (47, 189): (1, 4), (188, 47): (4, 1),
-                           (108, 108): (1, 1), (80, 80): (1, 1), (212, 420): (2, 4), (316, 212): (3, 2)}.items():
+                           (64, 64): (1, 1), (128, 256): (2, 4), (192, 128): (3, 2)}.items():
             self.assertEqual(cell_shape(*size), want)
+
+    def test_pad_corner_adds_a_clear_edge_right_and_below(self):
+        clear = bytes(4)
+        a, b = bytes((1, 2, 3, 255)), bytes((4, 5, 6, 255))
+        self.assertEqual(pad_corner(a + b, 3, 2), a + b + clear + clear * 3)
 
 
 class TestIconStore(unittest.TestCase):
-    URL = "https://assets.poe.ninja/x.webp"
+    URL = "https://web.poecdn.com/x.png"
 
     def data(self):
         px = make_icon("x", seed=3).pixels

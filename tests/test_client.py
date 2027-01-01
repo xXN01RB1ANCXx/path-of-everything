@@ -1,19 +1,25 @@
 """เทสต์ parse_response — ป้อน JSON ตัวอย่าง ไม่ยิงเน็ตจริง."""
 
+import gzip
+import http.client
+import io
 import json
 import os
+import re
 import sys
 import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from poe_price import client
 from poe_price.client import (
     ALL_TYPES,
-    BASE_URL,
     EXCHANGE_TYPES,
-    ITEM_BASE_URL,
     UNIQUE_TYPES,
-    build_request,
     parse_item_response,
     parse_response,
     variant_key,
@@ -138,6 +144,17 @@ class TestParseItemResponse(unittest.TestCase):
         prices = parse_item_response(_item_sample([{"name": "Brand New Unique", "primaryValue": None}]))
         self.assertFalse(prices["brand new unique"].has_market_data)
 
+    def test_listings_and_week(self):
+        entry = parse_item_response(_item_sample([
+            {"name": "Mageblood", "primaryValue": 400.0, "listingCount": 2000,
+             "sparkLine": {"totalChange": 5, "data": [0, None, -20.5, 5]}}]))["mageblood"]
+        self.assertEqual((entry.listings, entry.trend), (2000, (0.0, -20.5, 5.0)))
+        entry = parse_response(json.dumps({
+            "items": [{"id": "a", "name": "Divine Orb"}],
+            "lines": [{"id": "a", "primaryValue": 1.0, "sparkline": {"data": [0, 3]}}],
+            "core": {"primary": "divine", "rates": {"exalted": 200.0, "chaos": 1.0}}}))["divine orb"]
+        self.assertEqual((entry.listings, entry.trend), (None, (0.0, 3.0)))
+
     def test_bad_lines_skipped(self):
         prices = parse_item_response(_item_sample([
             "not a dict", {"primaryValue": 1.0}, {"name": "", "primaryValue": 1.0},
@@ -162,23 +179,118 @@ class TestParseItemResponse(unittest.TestCase):
         self.assertEqual(prices[variant_key("Indigon", "Magus Tiara")].divine_value, 0.5)
 
 
-class TestBuildRequest(unittest.TestCase):
-    def test_unique_types_use_item_endpoint(self):
-        self.assertTrue(build_request("Standard", "UniqueWeapons").full_url.startswith(ITEM_BASE_URL))
-        self.assertTrue(build_request("Standard", "Currency").full_url.startswith(BASE_URL))
-
+class TestTypes(unittest.TestCase):
     def test_exchange_types_come_first(self):
         # ชื่อซ้ำข้ามหมวด หมวดแรกชนะ — ราคา exchange ต้องชนะราคายูนีคแบบคร่าว ๆ
         self.assertEqual(ALL_TYPES[: len(EXCHANGE_TYPES)], EXCHANGE_TYPES)
         self.assertEqual(set(ALL_TYPES), set(EXCHANGE_TYPES) | set(UNIQUE_TYPES))
 
 
-class TestIdentity(unittest.TestCase):
+def _feed(**changes) -> dict:
+    sample = json.loads(_SAMPLE_DIVINE)
+    return {"league": "L", "fetchedAt": 1000, "types": {
+        "Currency": {"at": 1000, "data": sample},
+        "UncutGems": {"at": 1000, "data": sample},
+        "UniqueArmours": {"at": 1000, "data": {"core": {}, "lines": [{"name": "Indigon", "primaryValue": 1.0}]}},
+    }, **changes}
+
+
+class TestParseFeed(unittest.TestCase):
+    def test_every_category_goes_to_its_parser(self):
+        parts = client.parse_feed(json.dumps(_feed()), 1000).parts
+        self.assertEqual(set(parts), {"Currency", "UncutGems", "UniqueArmours"})
+        self.assertTrue(parts["Currency"]["divine orb"].stackable)
+        self.assertFalse(parts["UncutGems"]["divine orb"].stackable)
+        self.assertIn("indigon", parts["UniqueArmours"])
+
+    def test_age_is_measured_with_the_servers_clock(self):
+        with mock.patch.object(client.time, "time", lambda: 500_000.0):  # นาฬิกาเครื่องผู้ใช้เพี้ยน
+            self.assertEqual(client.parse_feed(json.dumps(_feed()), 1600).fetched_at, 500_000 - 600)
+            self.assertEqual(client.parse_feed(json.dumps(_feed()), 900).fetched_at, 500_000)
+
+    def test_broken_or_unknown_category_only_drops_itself(self):
+        feed = _feed()
+        feed["types"].update({"Runes": {"data": None}, "Idols": {"data": {"lines": [1]}},
+                              "Essences": 3, "Future": {"data": {}}})
+        self.assertEqual(set(client.parse_feed(json.dumps(feed), 1000).parts),
+                         {"Currency", "UncutGems", "UniqueArmours"})
+
+    def test_useless_answers_raise_value_error(self):
+        for raw in ("[]", "{}", "<html>", json.dumps(_feed(fetchedAt=None)), json.dumps(_feed(types=[]))):
+            with self.subTest(raw=raw[:20]), self.assertRaises(ValueError):
+                client.parse_feed(raw, 1000)
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, body: bytes, **headers):
+        super().__init__(body)
+        self.headers = {key.replace("_", "-"): value for key, value in headers.items()}
+
+
+class TestServerRequests(unittest.TestCase):
+    def fetch(self, answer, call=lambda: client.fetch_prices("HC New / Ü")):
+        """คืน (ผล, คำขอที่ส่ง)."""
+        with mock.patch.object(client.urllib.request, "urlopen", side_effect=[answer]) as urlopen:
+            return call(), urlopen.call_args.args[0]
+
+    def test_one_gzip_request_to_our_server(self):
+        body = gzip.compress(json.dumps(_feed()).encode())
+        feed, req = self.fetch(FakeResponse(body, Content_Encoding="gzip", Date="Thu, 01 Jan 1970 00:20:00 GMT"))
+        self.assertEqual(req.full_url, f"{client.PRICE_SERVER}/v1/prices/HC%20New%20%2F%20%C3%9C.json")
+        self.assertAlmostEqual(client.time.time() - feed.fetched_at, 200, delta=5)
+        self.assertIn("divine orb", feed.parts["Currency"])
+
     def test_requests_name_the_program_not_a_browser(self):
-        for kind in ("Currency", "UniqueWeapons"):
-            headers = build_request("Standard", kind).headers
-            self.assertTrue(headers["User-agent"].startswith("PathOfEverything/"))
-            self.assertNotIn("Referer", headers)
+        headers = client.build_request("/v1/leagues.json").headers
+        self.assertTrue(headers["User-agent"].startswith("PathOfEverything/"))
+        self.assertNotIn("Referer", headers)
+
+    def test_every_failure_is_a_price_fetch_error(self):
+        # exception ที่หลุดไปจะฆ่า thread ตอนเปิดโปรแกรม (บั๊กของ v0.1.8)
+        zipped = gzip.compress(b"{}" * 5000)
+        answers = (lambda: OSError("down"), TimeoutError, lambda: http.client.IncompleteRead(b""),
+                   lambda: FakeResponse(b"<html>"), lambda: FakeResponse(b"\xff"),
+                   lambda: FakeResponse(zipped[:-9], Content_Encoding="gzip"),
+                   lambda: FakeResponse(b"junk", Content_Encoding="gzip"),
+                   lambda: urllib.error.HTTPError("u", 404, "no", {}, None))
+        for number, make in enumerate(answers):
+            for call in (lambda: client.fetch_prices("L"), client.fetch_league_index):
+                with self.subTest(answer=number), self.assertRaises(client.PriceFetchError):
+                    self.fetch(make(), call)
+
+    def test_huge_answers_are_refused(self):
+        bomb = gzip.compress(bytes(3000))
+        with mock.patch.object(client, "_MAX_BYTES", 2000), self.assertRaises(client.PriceFetchError):
+            self.fetch(FakeResponse(bomb, Content_Encoding="gzip"))
+
+    def test_league_list(self):
+        index, req = self.fetch(FakeResponse(b'{"current":[{"name":"New","hardcore":false}],"ended":[]}'),
+                                client.fetch_league_index)
+        self.assertEqual((index.names, req.full_url), (["New"], f"{client.PRICE_SERVER}/v1/leagues.json"))
+
+
+class TestPriceServer(unittest.TestCase):
+    """poe.ninja ขอไว้: เครื่องผู้ใช้ไม่ต่อเว็บเขาเอง มีแต่เซิร์ฟเวอร์ของเราที่ดึง."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_address_is_set_and_is_not_poe_ninja(self):
+        url = urlsplit(client.PRICE_SERVER)
+        self.assertEqual((url.scheme, url.path, url.query), ("https", "", ""))
+        self.assertFalse(url.netloc.endswith((".invalid", "poe.ninja")))
+
+    def test_program_has_no_poe_ninja_endpoint(self):
+        for path in (self.ROOT / "poe_price").rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            with self.subTest(path=path.name):
+                self.assertNotIn("poe.ninja/poe2/api", source)
+                self.assertNotIn("https://assets.poe.ninja", source)
+
+    def test_server_fetches_the_same_categories(self):
+        source = (self.ROOT / "server" / "worker.js").read_text(encoding="utf-8")
+        for name, types in (("EXCHANGE_TYPES", EXCHANGE_TYPES), ("UNIQUE_TYPES", UNIQUE_TYPES)):
+            block = re.search(rf"{name} = \[(.*?)\]", source, re.S).group(1)
+            self.assertEqual(tuple(re.findall(r'"(\w+)"', block)), types)
 
 
 if __name__ == "__main__":
