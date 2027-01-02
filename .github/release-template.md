@@ -79,7 +79,7 @@ gh attestation verify "{ZIP}" --repo {REPO}
    py -m pip install -r requirements.txt
    ```
 4. (จะลองรันจากซอร์สก่อนก็ได้ ไม่ต้อง build: `py run.py`)
-5. ดับเบิลคลิก **`build-onedir.bat`** → รอสักครู่ → ได้ไฟล์ `dist\Path Of Everything - Overlay for Path of Exile 2.zip` เนื้อหาชุดเดียวกับตัวแจก
+5. ดับเบิลคลิก **`build-onedir.bat`** → รอสักครู่ → ได้ไฟล์ `dist\Path-Of-Everything-v<รุ่น>.zip` เนื้อหาชุดเดียวกับตัวแจก
    (หรือ `build.bat` = .exe ไฟล์เดียว พกง่ายกว่าแต่โดนแอนตี้ไวรัสเตือนมากกว่า)
 
 ---

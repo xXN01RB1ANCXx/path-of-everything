@@ -10,62 +10,48 @@
   ส่วนนี้จะหายไปจากหน้า Release เอง (คอมเมนต์นี้ไม่แสดงผลบนหน้าเว็บ)
 -->
 
-## 🆕 0.3.3
+รุ่นที่เผยแพร่ก่อนหน้านี้คือ 0.3.3 คนที่ใช้รุ่นนั้นจะได้ของใหม่ทั้งหมดด้านล่างรวดเดียว · The last published version was 0.3.3, so updating from it brings everything below.
 
-- ราคามาจากเซิร์ฟเวอร์ของโปรแกรม ที่ดึงจาก **poe.ninja** ชั่วโมงละครั้งแล้วแจกต่อ (ตามที่ poe.ninja ขอ) เครื่องของคุณไม่ต้องต่อ poe.ninja เองแล้ว
-- ราคาอัปเดตเองทุกชั่วโมง เท่ากับรอบของ poe.ninja จึงไม่มีช่องเลือกเวลารีเฟรชแล้ว
-- F7 ใช้รูปไอเทมจากเซิร์ฟเวอร์รูปของ GGG · ครั้งแรกจะโหลดรูปใหม่หนึ่งครั้ง · เจม Lineage ยังจำรูปไม่ได้ ใช้ Ctrl+C แทน
+## 🆕 0.3.7
 
-**English**
-- Prices now come from this program's own server, which fetches them from **poe.ninja** once an hour (as poe.ninja asked). Your computer no longer contacts poe.ninja.
-- Prices update by themselves every hour, as often as poe.ninja does, so the refresh interval setting is gone.
-- F7 uses item pictures from GGG's image server. It downloads them once. Lineage gems are not recognised, use Ctrl+C for those.
-
-## 0.3.2
-
-- หน้าต่างเช็คไอเทมแยกกลุ่ม **PREFIX** (ฟ้า) กับ **SUFFIX** (ส้ม) พร้อมจำนวน · ม็อด hybrid หลายบรรทัดนับเป็นตัวเดียว (ป้ายมี + นำหน้า)
-- ชี้ไอคอนข้างนาฬิกาแล้วเห็นชื่อและเลขเวอร์ชัน
+- **ลากตารางอันดับ / ผลรวมของ F7 บนเกมได้เลย**: ลากตาราง = ย้าย · ลากมุมขวาล่าง = ย่อ-ขยาย ปล่อยเมาส์แล้วจำไว้ให้ ไม่ต้องเข้าหน้าตั้งค่า
+- ระหว่างที่ตารางโชว์ คลิกบนตัวตารางไม่ถึงเกม ถ้าบังช่องที่จะใช้ ให้ลากออกหรือกด F7 ซ่อน · นอกตารางคลิกทะลุเหมือนเดิม
+- F7 ในแท็บ Currency เร็วขึ้นราว 20%
 
 **English**
-- The item check window splits mods into **PREFIX** (blue) and **SUFFIX** (orange) with a count. A hybrid mod with several lines counts once (its extra lines have a + in front).
-- Pointing at the icon next to the clock shows the program name and version.
+- **Drag the F7 price table and total right on the game**: drag the table to move it, or its bottom-right corner to resize it. The program remembers it when you let go, with no need to open the settings.
+- While the table is shown, clicks on it do not reach the game. If it covers a slot you need, drag it away or press F7 to hide it. Everything outside the table still lets clicks through.
+- F7 is about 20% faster in the Currency tab.
 
-## 0.3.0
+## 0.3.6
 
-- **หน้าต่างเช็คไอเทม**: ชี้ unique / rare / magic ในเกมแล้วกด **Ctrl+C** หน้าต่างเด้งขึ้นทันที แป้นพิมพ์ยังอยู่กับเกม
-- ยูนีค: ราคาประเมินจาก poe.ninja, ราคากลางที่ขยับใน 7 วัน และความน่าเชื่อถือจากจำนวนรายการขาย
-- ม็อด: เทียร์, roll กี่ % ของช่วง, ตั้งต่ำสุด / สูงสุดได้, Broad / Exact
-- เลือกวิธีซื้อ สกุลเงิน และลงขายเมื่อไหร่ แล้วกด **ดูรายการขาย** = เว็บเทรดทางการเปิดในเบราว์เซอร์พร้อมตัวกรอง (โปรแกรมไม่ต่อเว็บเทรดเอง)
-- คลิกในเกมหรือกด Esc = ซ่อน · F10 = เรียกกลับมา · ปิดการเด้งเองได้ในหน้าตั้งค่า (F8)
+- **จัดตารางอันดับ / ผลรวมของ F7 เองได้**: กด F8 → **จัดตารางอันดับ / ผลรวม** แล้วลากไปวางตรงไหนก็ได้ ย่อ-ขยาย 70–200% เลือกโชว์ 0–20 แถว หรือหดเหลือแค่แถวผลรวม โปรแกรมจำไว้ให้
+- **ชื่อโฟลเดอร์บอกเลขรุ่น** เช่น `Path Of Everything v0.3.7` · ค่าที่ตั้งไว้ใช้ต่อได้เลย แตก zip แล้วลบโฟลเดอร์รุ่นเก่าได้ (ทางลัดที่เคยทำไว้ต้องทำใหม่)
 
 **English**
-- **Item check window**: point at a unique, rare or magic item and press **Ctrl+C**. The window opens at once and the game keeps the keyboard.
-- Uniques: estimated price from poe.ninja, its 7-day movement, and how reliable it is based on the number of listings.
-- Mods: tier, roll quality in %, min and max, Broad / Exact.
-- Choose how to buy, the currency and the listing age, then **See listings** opens the official trade site in your browser with the filters set (the program does not contact the trade site itself).
-- Click in the game or press Esc to hide it, F10 brings it back. Opening by itself can be turned off in the settings (F8).
+- **Arrange the F7 price table and total**: press F8, then **Arrange the price table / total**. Drag it anywhere, resize it from 70 to 200%, show 0 to 20 rows, or keep only the Total row. The program remembers it.
+- **The folder name shows the version**, such as `Path Of Everything v0.3.7`. Your settings carry over, and you can delete the folder of the old version (shortcuts to it must be made again).
 
-## 0.2.2
+## 0.3.5
 
-- **ไทย / English**: มีปุ่มเปลี่ยนภาษาที่มุมขวาบนของหน้าตั้งค่า (F8) และในเมนูคลิกขวาที่ไอคอนข้างนาฬิกา เปลี่ยนทันทีและจำไว้ให้
-- F7 จำของในตารางได้ครบขึ้น: แก้กรณีรูปเหลื่อมจากช่องเล็กน้อยแล้วขึ้น ? หรือไม่มีราคา
-- F7 ไม่ใส่ราคาผิดบนหมวก/รองเท้าในกระเป๋า และป้ายไม่ทับกล่องข้อมูลของเกมเมื่อชี้ของที่จำไม่ได้
-- ป้ายราคา F9 โชว์ราคารวมทั้งกองอย่างเดียว ไม่มี "3x" นำหน้าแล้ว และของที่ไม่รู้ว่าจะได้ยูนีคชิ้นไหน (เช่น Unique Belt) ขึ้น ?
-- ราคาจาก F9 หายเองเมื่อคลิกหรือกด Esc ในเกม ไม่ลอยค้างบนแมพหลังเลือกรางวัล Runeshape
-- เปิดหน้าตั้งค่า เปลี่ยนภาษา หรือเปิดหน้าค้นตลาด ไม่มีจอขาวแวบแล้ว
-- คู่มือภาษาอังกฤษ (README.en.md)
-- เลขรุ่นไม่มีคำว่า ritual ต่อท้ายแล้ว และไฟล์ zip ใช้ชื่อเต็มของโปรแกรม
-- ค่าที่ตั้งไว้จากรุ่นก่อนใช้ต่อได้เลย: ปิดรุ่นเก่า (Ctrl+Alt+Q) แล้วเปิดรุ่นใหม่
+- F7 ใช้กับ **แท็บ stash เฉพาะทาง** ได้แล้ว: Currency, ขวดยา/ชาร์ม, แก่นสาร (Essence), เศษเสี้ยว (Fragment) กับหน้า Tablet, เดลิเรียม · รวมยอดทั้งแท็บให้ด้วย
+- หน้าต่างเช็คไอเทมของ **Waystone** ค้นด้วยค่าบนตัวไอเทมได้: Tier, Item Rarity (IRR), Pack Size, Monster Rarity, Monster Effectiveness, Waystone Drop Chance, Revives
+- F7 อ่านจำนวนในกองแม่นขึ้น: บางกองที่ขึ้นต้นด้วยเลข 1 เช่น 17 หรือ 171 เคยถูกนับเป็น 1 ชิ้น · ถ้าอ่านเลขไม่ครบหลัก จะไม่เดาจำนวน · เลขที่ทับรูปสีขาวอ่านออกแล้ว (Orb of Annulment 23 ชิ้นเคยนับเป็น 2)
 
 **English**
-- **Thai / English** buttons at the top right of the settings (F8), and in the right-click menu of the icon next to the clock. The change is immediate and is remembered.
-- F7 recognises more items: pictures that sit slightly off their slot are no longer missed.
-- F7 no longer puts a wrong price on some armour in the bag, and its labels move away when you point at an item it did not recognise.
-- F9 labels show only the total for the stack (no "3x" in front), and a reward that could be any unique (such as Unique Belt) shows ?
-- F9 prices hide when you click or press Esc in the game, so they no longer float over the map after you choose a Runeshape reward.
-- No white flash when the settings or market search window opens.
-- English guide (README.en.md)
-- The version number no longer ends with "ritual", and the zip uses the full program name.
-- Your settings carry over: quit the old version (Ctrl+Alt+Q), then open the new one.
+- F7 now works in the **specialised stash tabs**: Currency, Flask (flasks and charms), Essence, Fragment with its Tablet page, and Delirium, with a total for the tab.
+- The item check window can search **Waystones** by the values on the item: Tier, Item Rarity, Pack Size, Monster Rarity, Monster Effectiveness, Waystone Drop Chance and Revives.
+- F7 reads stack sizes better: some stacks starting with a 1, such as 17 or 171, used to count as 1 piece. If a digit cannot be read, the program no longer guesses the number. Numbers on top of a white picture are read too (23 Orbs of Annulment used to count as 2).
+
+## 0.3.4
+
+- F7: ท้ายตารางอันดับมีแถว **ผลรวมทั้งหมด** รวมของทุกช่องที่มีราคาในแท็บที่เปิดอยู่ ไม่ใช่แค่ 12 แถวที่โชว์ · กด F6 เปลี่ยนหน่วยแล้วผลรวมเปลี่ยนตาม
+- ของที่แทบไม่มีคนซื้อขายแล้วราคากระโดดเกิน 10 เท่าของปกติ (เช่น Lesser Ward Rune เคยขึ้น 616.8 chaos) จะขึ้น **?** แทนเลขผิด · กด Ctrl+C ที่ของชิ้นนั้นเพื่อดูเหตุผล
+- ถ้าเซิร์ฟเวอร์ราคาไม่ตอบ โปรแกรมลองใหม่ให้ทันทีหนึ่งครั้ง
+
+**English**
+- F7: the ranking table now ends with a **Total** row. It adds up every priced slot in the open tab, not only the 12 rows shown, and follows the currency you pick with F6.
+- An item that hardly anyone trades and whose price jumps to more than 10 times its usual one (such as Lesser Ward Rune at 616.8 chaos) now shows **?** instead of a wrong number. Press Ctrl+C on the item to see why.
+- If the price server does not answer, the program tries once more right away.
 
 **🙏 ขอบคุณ nokranger** ที่สร้าง PoE Price Check และเปิดซอร์สให้ทำต่อได้ / Thanks to nokranger for creating and open-sourcing PoE Price Check
