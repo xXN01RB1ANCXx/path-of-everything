@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 REM ===== Build PoE Price Helper เป็นไฟล์ .exe เดียว (portable) =====
 REM ต้องมี Python + ติดตั้ง requirements แล้ว. รันไฟล์นี้ดับเบิลคลิกได้เลย.
 

@@ -37,6 +37,16 @@ F9 prices hide when you click or press Esc in the game (the rumour table hides o
 
 F6 to F10 can be changed in the settings. If F8 takes a game screenshot instead, open `Settings - Path Of Everything.exe` and choose another key.
 
+## Icon mode (F7)
+
+The table beside the grid lists the most valuable items first. Its last row, **Total**, adds up every priced slot in the open tab, not only the rows shown. It leaves out the inventory and items marked `?`. A `+` at the end means some of the items may be worth more.
+
+Drag this table on the game to move it, or drag its bottom-right corner to resize it. The program remembers it when you let go. While the table is shown, clicks on it do not reach the game: if it covers a slot you need, drag it away or press F7 to hide it. Everything outside the table still lets clicks through.
+
+For more choices, press **F8**, then **Arrange the price table / total**. An example table appears on the screen. Drag it to move it, drag its bottom-right corner or use the Size buttons to resize it (70 to 200%), and use the Rows buttons to show 0 to 20 rows. **Total only** leaves just the Total row, **Automatic position** lets the program choose a free place beside the stash, and **Save** keeps your choice.
+
+F7 also works in the specialised stash tabs: Currency, Flask (flasks and charms), Essence, Fragment (also its Tablet page) and Delirium. The dim pictures of empty slots are not counted. Prices go away when you choose another sub-tab; press F7 again.
+
 ## Item check window
 
 Point at a unique, rare or magic item in the game and press **Ctrl+C**. The window opens at once and the game keeps the keyboard.
@@ -44,6 +54,7 @@ Point at a unique, rare or magic item in the game and press **Ctrl+C**. The wind
 - **Estimated price** (uniques only, from poe.ninja), how its average moved over 7 days, and how reliable it is (number of listings). It ignores the rolls and corruption of your copy.
 - **Mods** with tier and roll quality (100% = top of the range; needs Advanced Item Descriptions in the game). Tick the ones to compare and set min / max. **Broad** allows 10% lower, **Exact** means this item or better.
 - **PREFIX** (blue) and **SUFFIX** (orange) are separate groups with a count (needs Advanced Item Descriptions). A label with **+** in front, such as `+ T2`, is another line of the mod above it and counts as the same mod.
+- **Waystone values** come first on a Waystone: Tier, Item Rarity, Pack Size, Monster Rarity, Monster Effectiveness, Waystone Drop Chance and Revives. Only Tier is ticked at the start. The trade site has no filter for Monster Level. With the Thai client only Tier works.
 - **Filters** for how to buy, the currency and how long ago it was listed.
 - **See listings** opens the official trade site in your browser with these filters. The program does not contact the trade site itself, so it shows no live listings.
 
@@ -53,7 +64,9 @@ Click in the game or press Esc to hide the window; **F10** brings it back with y
 
 - F9 and the mods in the item check window need the English game client. Ctrl+C prices also work with the Thai client.
 - Rare and magic items have no price in poe.ninja. Use the item check window to compare them on the trade site.
-- F7 does not support quad tabs or the currency tab.
+- F7 does not support quad tabs. The Trials page of the Fragment tab has not been tested on real screenshots.
+- Currency-type items with fewer than 50 units traded whose price is over 10 times the usual one show `?` instead of a number that is probably wrong. Ctrl+C on the item says why.
+- F7 totals cover the open tab only.
 - Prices of uniques are averages and ignore the rolls of your item.
 
 ## Remove
