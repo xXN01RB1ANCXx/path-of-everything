@@ -16,7 +16,7 @@ from poe_price.config import AppConfig
 from poe_price.item_text import parse_item_text
 from poe_price.models import PriceEntry, PriceSnapshot
 from poe_price.trade_link import (LISTED, PRICES, STATUSES, Listing, build_query, build_url, default_picks, match_line,
-                                  parse_mods, parse_properties)
+                                  parse_mods, parse_properties, parse_waystone)
 from poe_price.trade_window import TradeWindow, badge, read_limit, sections, show_limit
 
 RING = """Item Class: Rings
@@ -84,6 +84,32 @@ Item Level: 80
 { Crafted Prefix Modifier "Blue" (Tier: 3) — Mana }
 +50(45-55) to maximum Mana
 """
+
+# ค่าเดียวกับสองใบในวิดีโอของผู้ใช้ (ใบแรกไม่มี Pack Size ใบที่สองไม่มี Monster Rarity)
+WAYSTONE = """Item Class: Waystones
+Rarity: Rare
+Chaos Course
+Waystone (Tier 16)
+--------
+Monster Level: 80
+Revives Available: 0 (augmented)
+Item Rarity: +26% (augmented)
+Monster Rarity: +55% (augmented)
+Monster Effectiveness: +13% (augmented)
+Waystone Drop Chance: +80% (augmented)
+--------
+Item Level: 81
+--------
+{ Prefix Modifier "Stunning" (Tier: 1) }
+Monsters have 96(90-100)% increased Stun Buildup
+{ Suffix Modifier "of Armour" (Tier: 1) }
+Monsters are Armoured
+--------
+Can be used in a Map Device, allowing you to enter a Map.
+--------
+Corrupted
+"""
+PACKED = WAYSTONE.replace("Monster Rarity: +55% (augmented)", "Pack Size: +19%").replace("+26%", "+28%")
 
 LEAGUE = "Test League"
 
@@ -235,6 +261,53 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(decode(url), query)
 
 
+class WaystoneTests(unittest.TestCase):
+    def values(self, text):
+        return {m.ids[0] if m.ids else None: m for m in parse_waystone(text, parse_item_text(text))}
+
+    def test_reads_every_value_the_item_has_and_no_other(self):
+        self.assertEqual({code: m.value for code, m in self.values(WAYSTONE).items()}, {
+            "map_tier": 16, None: 80, "map_revives": 0, "map_iir": 26, "map_rare_monsters": 55,
+            "map_magic_monsters": 13, "map_bonus": 80})
+        packed = self.values(PACKED)
+        self.assertEqual((packed["map_packsize"].value, packed["map_iir"].value), (19, 28))
+        self.assertNotIn("map_rare_monsters", packed)
+        self.assertEqual(packed["map_packsize"].text, "Pack Size: +19%")
+
+    def test_limits(self):
+        found = self.values(WAYSTONE)
+        self.assertEqual(found["map_iir"].limits(True), (24, None))      # 26 - 10% = 23.4
+        self.assertEqual(found["map_iir"].limits(False), (26, None))
+        self.assertEqual(found["map_revives"].limits(True), (None, 0))   # น้อย = ม็อดเยอะ
+        self.assertEqual(found["map_tier"].limits(True), (16, 16))       # Broad ไม่ลดเทียร์
+
+    def test_other_items_have_none(self):
+        self.assertEqual(self.values(RING.replace("Item Level: 80", "Item Rarity: +26%")), {})
+
+    def test_magic_normal_and_thai_still_know_the_tier(self):
+        magic = WAYSTONE.replace("Rarity: Rare\nChaos Course\nWaystone (Tier 16)",
+                                 "Rarity: Magic\nStunning Waystone (Tier 15) of Armour")
+        normal = "Item Class: Waystones\nRarity: Normal\nWaystone (Tier 3)\n--------\nItem Level: 68"
+        thai = "ชนิดไอเทม: ศิลานำทาง\nความหายาก: แรร์\nChaos Course\nศิลานำทาง (ระดับ 16)\n--------\nระดับมอนสเตอร์: 80"
+        for text, tier in ((magic, 15), (normal, 3), (thai, 16)):
+            self.assertEqual(self.values(text)["map_tier"].value, tier)
+            query = build_query(parse_item_text(text), [(m, *m.limits(True)) for m in self.values(text).values() if m.ids])
+            self.assertEqual(query["filters"]["map_filters"]["filters"]["map_tier"], {"min": tier, "max": tier})
+
+    def test_query_uses_the_waystone_category_and_filters(self):
+        item, mods = load(PACKED)
+        found = self.values(PACKED)
+        picks = [(found[c], *found[c].limits(True)) for c in ("map_tier", "map_iir", "map_packsize", "map_magic_monsters")]
+        query = build_query(item, [*picks, (mods[0], 87.0, None)])
+        self.assertNotIn("type", query)
+        self.assertEqual(query["filters"], {
+            "type_filters": {"filters": {"category": {"option": "map.waystone"}}},
+            "map_filters": {"filters": {"map_tier": {"min": 16, "max": 16}, "map_iir": {"min": 26},
+                                        "map_packsize": {"min": 18}, "map_magic_monsters": {"min": 12}}}})
+        ids = [f["id"] for group in query["stats"] for f in group["filters"]]
+        self.assertTrue(ids and not any(i.startswith("map_") for i in ids))
+
+
 class LimitTests(unittest.TestCase):
     def test_read_and_show(self):
         self.assertEqual((read_limit(" 1,204 "), read_limit("5.5"), read_limit("-18")), (1204, 5.5, -18))
@@ -281,6 +354,26 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(rows, sorted(rows))
         self.assertIn("+ T2 desecrated", shown)
         self.assertNotIn("PREFIX", self.texts(self.window(SHIELD)))
+
+    def test_waystone_values_come_first_and_only_the_tier_is_ticked(self):
+        win = self.window(WAYSTONE)
+        shown = self.texts(win)
+        rows = [shown.index(text) for text in ("ค่าของ Waystone", "Waystone Tier: 16", "Item Rarity: +26%", "PREFIX", "SUFFIX")]
+        self.assertEqual(rows, sorted(rows))
+        self.assertIn("Monster Level: 80  (เว็บไม่มีตัวกรองนี้)", shown)
+        self.assertFalse(any("เฉพาะฐานเดียวกัน" in text for text in shown))
+        win.open_site()
+        self.assertEqual(self.opened[0]["filters"]["map_filters"]["filters"], {"map_tier": {"min": 16, "max": 16}})
+        self.assertEqual(self.opened[0]["stats"], [{"type": "and", "filters": []}])
+        rarity = next(i for i, m in enumerate(win.mods) if m.ids == ("map_iir",))
+        win.ticks[rarity].set(True)
+        win.lows[rarity].set("20")
+        win.open_site()
+        self.assertEqual(self.opened[1]["filters"]["map_filters"]["filters"]["map_iir"], {"min": 20})
+
+    def test_normal_waystone_does_not_complain_about_missing_mods(self):
+        text = "Item Class: Waystones\nRarity: Normal\nWaystone (Tier 3)\n--------\nItem Level: 68"
+        self.assertFalse(any("อ่านม็อดของชิ้นนี้ไม่ได้" in t for t in self.texts(self.window(text))))
 
     def test_reordered_rows_still_filter_their_own_mod(self):
         win = self.window(GLOVES)

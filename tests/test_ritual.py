@@ -11,7 +11,7 @@ from poe_price.icon_text import DIGITS, read_count, read_tier
 from poe_price.models import PriceEntry
 from poe_price.overlay import Overlay
 from poe_price.capture import Monitor
-from poe_price.ranking import details, display_name, main_rows, rank_rows, show_price, thumbnail
+from poe_price.ranking import details, display_name, main_rows, rank_rows, show_price, thumbnail, total_price
 
 RITUAL = (300.0, 260.0, 632.0, 527.0)
 BAG = (1270.0, 590.0, 632.0, 263.0)
@@ -51,6 +51,30 @@ class RankTests(unittest.TestCase):
         ranked = rank_rows([row("b", 0.003, at=(1, 0)), row("a", 0.02), row("c", 0.0002)], "divine")
         self.assertEqual([(r.row.names[0], r.price, r.unit) for r in ranked],
                          [("a", "0.02", "divine"), ("b", "1.08", "exalted"), ("c", "0.072", "exalted")])
+
+    def total(self, rows, unit="divine"):
+        return total_price(rank_rows(main_rows(rows), unit), unit)
+
+    def test_total_counts_every_priced_row_not_only_the_shown_ones(self):
+        rows = [row("x", 0.25, at=(n % 12, n // 12), quantity=2) for n in range(40)]
+        self.assertEqual(self.total(rows), ("20", "divine"))
+        self.assertEqual(self.total(rows, "exalted"), ("7,200", "exalted"))
+        self.assertEqual(self.total(rows + [row("bag item", 9, area=BAG)]), ("20", "divine"))
+
+    def test_total_adds_full_values_across_units(self):
+        rows = [row("a", 1.004), row("b", 0.004, at=(1, 0)), row("c", 0.004, at=(2, 0))]  # b, c โชว์เป็น exalted
+        self.assertEqual(self.total(rows), ("1.012", "divine"))
+
+    def test_total_of_cheap_things_uses_the_unit_of_the_top_row(self):
+        self.assertEqual(self.total([row("a", 0.004), row("b", 0.008, at=(1, 0))]), ("0.288", "chaos"))
+        many = [row("x", 0.005, at=(n % 12, n // 12)) for n in range(40)]  # แต่ละชิ้นถูก รวมกันถึง divine
+        self.assertEqual(self.total(many), ("0.2", "divine"))
+
+    def test_total_is_unsure_when_any_price_is(self):
+        unknown = IconRow(400, 360, 52, 52, (), (), 0.0, area=RITUAL)
+        self.assertEqual(self.total([row("a", 1), row("b", 2, at=(1, 0)), unknown]), ("3", "divine"))
+        self.assertEqual(self.total([row("a", 1), row("b", 2, 5, at=(1, 0))]), ("3+", "divine"))
+        self.assertIsNone(self.total([row("a", 1), unknown]))  # แถวเดียว ผลรวมไม่บอกอะไรเพิ่ม
 
     def test_only_the_ritual_grid_is_ranked(self):
         rows = [row("bag item", 9, area=BAG), row("favour", 1)]
@@ -101,6 +125,19 @@ class StackTests(unittest.TestCase):
             with self.subTest(text):
                 cap, cell = self.slot(text)
                 self.assertEqual(read_count(cap, 0, 0, cell), int(text))
+
+    def test_a_digit_is_never_lost_from_the_number(self):
+        """หลักหลังที่ชัดกว่าเคยถูกนับเป็นหลักแรก: 15 กลายเป็น 5 และ 171 กลายเป็น 1."""
+        for text in ("15", "19", "17", "82", "171", "815"):
+            with self.subTest(text):
+                cap, cell = self.slot(text)
+                self.assertEqual(read_count(cap, 0, 0, cell), int(text))
+        # หลักท้ายถูกบังครึ่งล่าง: บอกว่าอ่านไม่ออก ดีกว่าบอกว่ามี 2
+        cap, cell = self.slot("28")
+        px = bytearray(cap.pixels)
+        for y in range(12, cap.height):
+            px[(y * cap.width + 10) * 4:(y + 1) * cap.width * 4] = bytes((20, 20, 20, 255)) * (cap.width - 10)
+        self.assertIsNone(read_count(Capture(bytes(px), cap.width, cap.height), 0, 0, cell))
 
     def test_reads_numbers_on_a_larger_screen_and_off_by_part_of_a_pixel(self):
         cap, cell = self.slot("8", cell=70.2)
@@ -159,11 +196,12 @@ class GridChoiceTests(unittest.TestCase):
 class StaleLabelTests(unittest.TestCase):
     """คลิกที่เปลี่ยนชุดของ -> เก็บป้าย. พิกัดปุ่มวัดจากหน้าต่าง Favours จริงบนจอ 1080p."""
 
-    def click(self, x, y, clicked=True, escaped=False, game=True, popup=None, rows=True, rumours=False):
+    def click(self, x, y, clicked=True, escaped=False, game=True, popup=None, rows=True, rumours=False,
+              on_table=False):
         app = App.__new__(App)
         app._showing, app._rumours = True, rumours
         app._popup, app._icon_rows, app._watching = popup, [row("x", 1, area=(307, 267, 632, 527))] if rows else None, True
-        app.overlay = mock.Mock(local=lambda a, b: (a, b))
+        app.overlay = mock.Mock(local=lambda a, b: (a, b), on_table=lambda a, b: on_table)
         app._hide_all = mock.Mock()
         with mock.patch("poe_price.clipboard.pressed", side_effect=lambda vk: clicked if vk == 1 else escaped), \
                 mock.patch("poe_price.clipboard.cursor_pos", return_value=(x, y)), \
@@ -183,6 +221,11 @@ class StaleLabelTests(unittest.TestCase):
         self.assertTrue(self.click(330, 290, clicked=False, escaped=True))
         self.assertFalse(self.click(386, 221, game=False))
         self.assertFalse(self.click(386, 221, clicked=False))
+
+    def test_dragging_our_own_table_keeps(self):
+        self.assertFalse(self.click(1100, 400, on_table=True))
+        self.assertTrue(self.click(1100, 400))
+        self.assertTrue(self.click(1100, 400, clicked=False, escaped=True, on_table=True))
 
     def test_any_click_clears_a_ctrl_c_label(self):
         self.assertTrue(self.click(330, 290, popup=object(), rows=False))

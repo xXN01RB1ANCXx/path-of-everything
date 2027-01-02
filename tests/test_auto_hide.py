@@ -48,6 +48,9 @@ class FakeOverlay:
     def local(self, x, y):
         return -1, -1  # เมาส์อยู่นอกของทุกชิ้น
 
+    def on_table(self, x, y):
+        return False
+
 
 class Quote:
     title, note = "Divine Orb", None

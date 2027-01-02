@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from poe_price import repository
-from poe_price.client import PriceFeed, PriceFetchError
+from poe_price.client import PriceFeed, PriceFetchError, PriceTimeout
 from poe_price.models import PriceEntry
 from poe_price.repository import FRESH_SECONDS, MIN_SECONDS, PriceRepository
 
@@ -124,6 +124,16 @@ class RefreshTests(unittest.TestCase):
         self.server.down = False
         self.repo.refresh()
         self.assertEqual(self.repo._retries, 0)
+
+    def test_silent_server_is_asked_once_more_at_once(self):
+        for answers, tries, found in (([PriceTimeout("late"), None], 2, True),
+                                      ([PriceTimeout("late")] * 2, 2, False),
+                                      ([PriceFetchError("HTTP 503")], 1, False)):  # ตอบมาแล้ว ไม่ถามซ้ำ
+            fake = mock.Mock(side_effect=[self.server("old", 1) if a is None else a for a in answers])
+            with self.subTest(answers=answers), mock.patch.object(repository, "fetch_prices", fake):
+                self.assertEqual(not self.repo.fetch().failed, found)
+                self.assertEqual(fake.call_count, tries)
+                self.assertEqual(fake.call_args_list[0].args[1], repository.FIRST_TIMEOUT)
 
     def test_manual_refresh_replaces_the_running_timer(self):
         self.repo.refresh()

@@ -258,6 +258,14 @@ class TestServerRequests(unittest.TestCase):
                 with self.subTest(answer=number), self.assertRaises(client.PriceFetchError):
                     self.fetch(make(), call)
 
+    def test_silence_is_told_apart_from_other_failures(self):
+        for answer in (TimeoutError("read"), urllib.error.URLError(TimeoutError("connect"))):
+            with self.subTest(answer=answer), self.assertRaises(client.PriceTimeout):
+                self.fetch(answer)
+        with self.assertRaises(client.PriceFetchError) as caught:
+            self.fetch(OSError("down"))
+        self.assertNotIsInstance(caught.exception, client.PriceTimeout)
+
     def test_huge_answers_are_refused(self):
         bomb = gzip.compress(bytes(3000))
         with mock.patch.object(client, "_MAX_BYTES", 2000), self.assertRaises(client.PriceFetchError):
