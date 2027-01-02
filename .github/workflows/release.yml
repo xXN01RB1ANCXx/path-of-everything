@@ -70,21 +70,21 @@ jobs:
         shell: pwsh
         run: Copy-Item "dist/Path Of Everything/Path Of Everything.exe" "dist/Path Of Everything/Settings - Path Of Everything.exe"
 
-      # โฟลเดอร์ใน zip ใช้ชื่อเต็ม + แนบเอกสาร
+      # โฟลเดอร์ใน zip บอกเลขรุ่น (tag = v + __version__ ตรวจไว้แล้วข้างบน) + แนบเอกสาร
       - name: Package folder
         shell: pwsh
         run: |
-          $pkg = "dist/Path Of Everything - Overlay for Path of Exile 2"
+          $pkg = "dist/Path Of Everything $env:GITHUB_REF_NAME"
           Move-Item "dist/Path Of Everything" $pkg
           Copy-Item LICENSE, README.md, README.en.md, SECURITY.md, THIRD-PARTY-LICENSES.txt $pkg
 
       # GitHub เปลี่ยนช่องว่างในชื่อไฟล์เป็นจุด จึงใช้ขีดแทน
-      # ชื่อไฟล์ไม่มีเลขรุ่น เพื่อให้ลิงก์ releases/latest/download/Path-Of-Everything-Overlay-for-Path-of-Exile-2.zip ใช้ได้ทุกรุ่น
+      # ชื่อไฟล์ zip ไม่มีเลขรุ่น (โฟลเดอร์ข้างในมี) เพื่อให้ลิงก์ releases/latest/download/Path-Of-Everything-Overlay-for-Path-of-Exile-2.zip ใช้ได้ทุกรุ่น
       - name: Zip + SHA256
         shell: pwsh
         run: |
           $zip = "Path-Of-Everything-Overlay-for-Path-of-Exile-2.zip"
-          Compress-Archive -Path "dist/Path Of Everything - Overlay for Path of Exile 2" -DestinationPath "dist/$zip" -Force
+          Compress-Archive -Path "dist/Path Of Everything $env:GITHUB_REF_NAME" -DestinationPath "dist/$zip" -Force
           $hash = (Get-FileHash "dist/$zip" -Algorithm SHA256).Hash
           Set-Content -Path "dist/$zip.sha256.txt" -Value "$hash  $zip" -Encoding ascii
           # ไฟล์เดียวกันในชื่อของ release แรก: ลิงก์ releases/latest/download/Path-Of-Everything.zip ที่แชร์ไปแล้วต้องยังใช้ได้
