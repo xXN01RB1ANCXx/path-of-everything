@@ -6,6 +6,7 @@
   - auto-refresh ชั่วโมงละครั้ง หลังเซิร์ฟเวอร์ได้ราคาชุดใหม่ ด้วย background thread
   - ดึงไม่ได้ / บางหมวดไม่มีมา ใช้ราคาเดิมไปก่อน
   - ราคาของคนละลีกไม่ปนกัน: เปลี่ยนลีก = ทิ้งราคาเดิมทันที, ผลของลีกเก่าที่มาช้าถูกทิ้ง
+  - ราคาที่กระโดดผิดปกติของของที่แทบไม่มีคนซื้อขาย ไม่เอามาโชว์ (spikes.py)
   - ค้นราคาด้วยชื่อไอเทม (normalize ให้อัตโนมัติ)
 
 ใช้ standard library ล้วน.
@@ -18,7 +19,8 @@ import threading
 import time
 from dataclasses import replace
 
-from .client import ALL_TYPES, VARIANT_SEP, PriceFeed, fetch_prices
+from . import spikes
+from .client import ALL_TYPES, EXCHANGE_TYPES, VARIANT_SEP, PriceFeed, PriceTimeout, fetch_prices
 from .leagues import DEFAULT_LEAGUE
 from .matcher import MatchResult, resolve
 from .models import PriceEntry, PriceSnapshot
@@ -28,6 +30,7 @@ FRESH_SECONDS = 62 * 60
 JITTER_SECONDS = 3 * 60  # กระจายเวลา ไม่ให้ทุกเครื่องมาพร้อมกัน
 MIN_SECONDS = 10 * 60    # เซิร์ฟเวอร์ยังไม่มีชุดใหม่ -> ถามอีกทีไม่ถี่กว่านี้
 RETRY_SECONDS = 60       # ดึงไม่ได้เลย -> ลองใหม่ใน 1, 2, 4, … นาที (ไม่เกินชั่วโมง)
+FIRST_TIMEOUT = 10.0     # ปกติได้ใน 1 วินาที: เงียบนานเท่านี้ = ต่อใหม่อีกครั้งเลย ไม่ต้องรอรอบหน้า
 _EMPTY = PriceSnapshot(prices={}, keys_by_length={}, fetched_at=None)
 
 
@@ -35,7 +38,7 @@ class PriceRepository:
     def __init__(
         self,
         league: str = DEFAULT_LEAGUE,
-        timeout: float = 30.0,
+        timeout: float = 20.0,
         types: tuple[str, ...] | None = None,
     ) -> None:
         self._league = league
@@ -45,6 +48,7 @@ class PriceRepository:
         self._snapshot = _EMPTY
         self._generation = 0
         self._parts: dict[str, dict[str, PriceEntry]] = {}  # ราคาล่าสุดแยกตามหมวด (ของลีกปัจจุบัน)
+        self._held: spikes.Held = {}  # ราคาที่กำลังไม่เชื่ออยู่ (ของลีกปัจจุบัน)
         self._started = 0          # ลำดับของรอบดึงที่เริ่มล่าสุด
         self._applied = 0          # ลำดับของรอบดึงที่ใช้ผลล่าสุด
         self._retries = 0          # จำนวนรอบติดกันที่ดึงไม่ได้เลย
@@ -79,6 +83,7 @@ class PriceRepository:
             return
         self._league = league
         self._parts = {}
+        self._held = {}
         self._snapshot = _EMPTY
         self._retries = 0
 
@@ -143,6 +148,8 @@ class PriceRepository:
             self._retries = 0
             for t in self.types:
                 part = feed.parts.get(t)
+                if part and t in EXCHANGE_TYPES:
+                    part = spikes.screen(part, self._parts.get(t, {}), self._held, feed.fetched_at)
                 # ได้ผลว่าง ๆ ทั้งที่เคยมีราคา = poe.ninja น่าจะสะดุดชั่วคราว -> คงของเดิม
                 if part or (part is not None and t not in self._parts):
                     self._parts[t] = part
@@ -176,7 +183,11 @@ class PriceRepository:
     def _safe_fetch(self, league: str) -> PriceFeed | None:
         """None = ดึงไม่สำเร็จ."""
         try:
-            feed = fetch_prices(league, self.timeout)
+            try:
+                feed = fetch_prices(league, min(FIRST_TIMEOUT, self.timeout))
+            except PriceTimeout as exc:
+                print(f"[PriceRepository] {exc} - trying once more")
+                feed = fetch_prices(league, self.timeout)
         except Exception as exc:
             print(f"[PriceRepository] {exc}")
             return None

@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .capture import Capture
 from .clip_price import entry_value
-from .icon_match import CELL, CELL_PER_HEIGHT, CELL_SCALES, MIN_SCORE, IconLibrary, IconTemplate, find_grids, match_grid
-from .icon_text import read_count, read_tier
+from .icon_match import (CELL, CELL_PER_HEIGHT, CELL_SCALES, MIN_SCORE, SLOT_SCALES, SMALL_CELL, IconHit,
+                         IconLibrary, IconTemplate, find_grids, find_sections, match_grid, match_slots, slot_size)
+from .icon_text import read_count, read_slot_count, read_tier
 from .models import PriceEntry, PriceSnapshot
 
 SAME_PRICE = 1.3  # ราคาต่างกันไม่เกินเท่านี้ ถือว่าโชว์ตัวเดียวแทนกันได้
@@ -31,6 +32,7 @@ class IconRow:
     reserved: bool = False      # ชิ้นที่กดจองไว้แล้วใน Ritual (มีกรอบ หรือถูกดูดสี)
     area: tuple[float, float, float, float] | None = None  # ตารางที่ของอยู่ (x, y, w, h บนจอ)
     picture: IconTemplate | None = None
+    special: bool = False       # อยู่ในแท็บ stash เฉพาะทาง (คลิกในแผงอาจสลับหมวด ของเปลี่ยนทั้งหน้า)
     spots: tuple[tuple[float, float], ...] = ()  # มุมของทุกช่องในกลุ่มที่จำไม่ได้ (กลุ่มเดียวมี ? ตัวเดียว)
 
     def under(self, x: float, y: float) -> bool:
@@ -109,6 +111,23 @@ def _groups(cells: list[tuple[int, int]]) -> list[list[tuple[int, int]]]:
     return out
 
 
+def drop_taken(rows: list[IconRow], library: IconLibrary) -> list[IconRow]:
+    """แท็บที่มีช่องประจำของแต่ละชนิด ของหนึ่งชนิดอยู่ได้ช่องเดียว: รูปที่แยกไม่ออกว่า A หรือ B
+    แต่ A อยู่ช่องอื่นแน่แล้ว = B. เหลือศูนย์ตัวเลือก = มีอะไรอ่านผิด คงไว้ตามเดิม."""
+    while True:
+        known = {row.names[0] for row in rows if len(row.names) == 1}
+        out = []
+        for row in rows:
+            left = [(n, e) for n, e in zip(row.names, row.entries) if n not in known]
+            if len(row.names) > 1 and 0 < len(left) < len(row.names):
+                row = replace(row, names=tuple(n for n, _ in left), entries=tuple(e for _, e in left),
+                              picture=library.pictures.get(left[0][1].icon, row.picture))
+            out.append(row)
+        if out == rows:
+            return rows
+        rows = out
+
+
 def crop(cap: Capture, left: int, top: int, width: int, height: int) -> Capture:
     stride = cap.width * 4
     return Capture(
@@ -158,6 +177,24 @@ def scan_icons(cap: Capture, library: IconLibrary, index: dict[str, dict[str, Pr
         # หน้าต่างล้นออกนอกจอ: ความสูงจริงยังต้องใช้ window[3] คำนวณขนาดช่อง
         if right - left >= 400 and bottom - top >= 300:
             areas.insert(0, (left, top, right - left, bottom - top))
+
+    def row(source: Capture, hit: IconHit, left: float, top: float, scale: float, area,
+            full_cell: float = 0.0) -> IconRow | None:
+        """IconHit -> แถวผลพร้อมราคาและจำนวน. None = ไม่น่าเชื่อ (doubtful).
+        full_cell = อ่านเลขแบบแท็บเฉพาะทาง (ขนาดช่องกระเป๋าปกติ)."""
+        prices = {name: entry for key in hit.icons for name, entry in index.get(key, {}).items()}
+        x, y, cell, reserved = hit.x / scale, hit.y / scale, CELL / scale, hit.grey or hit.framed
+        quantity: int | None = 1
+        if hit.w == hit.h == CELL and any(e.stackable for e in prices.values()):
+            quantity = read_slot_count(source, x, y, full_cell) if full_cell else read_count(source, x, y, cell)
+            # แท็บเฉพาะทางเขียนเลขทุกช่องแม้มีชิ้นเดียว ไม่เห็นเลข = ลายอื่นที่บังเอิญคล้าย
+            if doubtful(hit.score, quantity, reserved) or (full_cell and quantity is None):
+                return None
+            if not reserved:  # ตราของชิ้นที่จองบังตัวโรมัน
+                prices = fix_tier(prices, read_tier(source, x, y, cell))
+        return IconRow(left + x, top + y, hit.w / scale, hit.h / scale, tuple(prices), tuple(prices.values()),
+                       hit.score, quantity, reserved, area, library.pictures.get(hit.icons[0]), full_cell > 0)
+
     for area in dict.fromkeys(areas):
         left, top, width, height = area
         game_height = window[3] if window is not None and area != full else height
@@ -167,36 +204,96 @@ def scan_icons(cap: Capture, library: IconLibrary, index: dict[str, dict[str, Pr
             scale = CELL / (CELL_PER_HEIGHT * game_height * factor)
             small = resize_capture(source, scale)
             found += [(g, small, scale) for g in find_grids(small.pixels, small.width, small.height)]
-        if not found:
-            continue
-        rows = []
+        rows: list[IconRow] = []
         grids = pick_grids(found)
+        special = _special_tab(source, game_height, library, grids)
+        if special is not None:
+            panel, hits, grids, fixed = special
+            box = (left + panel[0], top + panel[1], panel[2], panel[3])
+            rows += [r for hit, part, x, y, scale in hits if any(index.get(key) for key in hit.icons)
+                     and (r := row(part, hit, left + x, top + y, scale, box, CELL_PER_HEIGHT * game_height))]
+            if fixed:
+                rows = drop_taken(rows, library)
+        elif not grids:
+            continue
         for grid, small, scale in grids:
             missed: list[tuple[int, int]] = []
             cell = CELL / scale
             box = (left + grid.x / scale, top + grid.y / scale,
                    grid.cols * grid.pitch_x / scale, grid.rows * grid.pitch_y / scale)
             for hit in match_grid(small.pixels, small.width, small.height, grid, library, missed):
-                prices = {name: entry for key in hit.icons for name, entry in index.get(key, {}).items()}
-                if not prices:
+                if not any(index.get(key) for key in hit.icons):
                     continue
-                x, y, reserved = hit.x / scale, hit.y / scale, hit.grey or hit.framed
-                quantity: int | None = 1
-                if hit.w == hit.h == CELL and any(e.stackable for e in prices.values()):
-                    quantity = read_count(source, x, y, cell)
-                    if doubtful(hit.score, quantity, reserved):
-                        missed.append((round((hit.x - grid.x) / grid.pitch_x), round((hit.y - grid.y) / grid.pitch_y)))
-                        continue
-                    if not reserved:  # ตราของชิ้นที่จองบังตัวโรมัน
-                        prices = fix_tier(prices, read_tier(source, x, y, cell))
-                rows.append(IconRow(left + x, top + y, hit.w / scale, hit.h / scale,
-                                    tuple(prices), tuple(prices.values()), hit.score,
-                                    quantity, reserved, box, library.pictures.get(hit.icons[0])))
+                item = row(source, hit, left, top, scale, box)
+                if item is None:
+                    missed.append((round((hit.x - grid.x) / grid.pitch_x), round((hit.y - grid.y) / grid.pitch_y)))
+                else:
+                    rows.append(item)
             # ของที่จำไม่ได้: บอกไว้เฉพาะตารางหลัก (ในกระเป๋าเต็มไปด้วยของแรร์ที่ไม่มีราคาอยู่แล้ว)
             # และใน stash ด้วยเหตุผลเดียวกัน -> เหลือเฉพาะตารางสูงแบบ Ritual (10 แถว; กระเป๋า 5, stash 12)
             if 7 <= grid.rows < 12:
                 for group in _groups(missed):
                     spots = tuple((left + x / scale, top + y / scale) for x, y in (grid.cell(*c) for c in group))
                     rows.append(IconRow(*spots[0], cell, cell, (), (), 0.0, area=box, spots=spots))
-        return len(grids), rows
+        return len(grids) + (special is not None), rows
     return 0, []
+
+
+# แผงคลังที่ชิดซ้ายของหน้าต่างเกม ต่อความสูงหน้าต่าง: (x, y, กว้าง, สูง)
+_STASH = (17 / 1080, 127 / 1080, 12 * CELL_PER_HEIGHT, 12 * CELL_PER_HEIGHT)  # ตำแหน่งตาราง 12x12 ของแท็บปกติ
+_STASH_VIEW = (0.0, 0.10, 0.61, 0.62)                                        # ส่วนที่ต้องมองหาช่อง
+
+
+def _special_tab(source: Capture, game_height: int, library: IconLibrary, grids):
+    """แท็บ stash ที่ไม่ใช่ตารางปกติ (ขวดยา แก่นสาร เศษเสี้ยว แผ่นจารึก เดลิเรียม).
+    คืน (พื้นที่แผงคลัง, [(ของ, ภาพ, ซ้าย, บน, อัตราย่อ)], ตารางที่เหลือให้หาแบบปกติ, แต่ละชนิดมีช่องประจำไหม)
+    หรือ None ถ้าไม่ใช่.
+    ตารางปกติที่เจอในแผงนี้อยู่แล้วชนะเสมอ เว้นแต่เห็นแถบหัวข้อของแท็บขวดยา."""
+    from .icons import resize_capture
+
+    x, y, w, h = (round(v * game_height) for v in _STASH_VIEW)
+    w, h = min(w, source.width - x), min(h, source.height - y)
+    if w < 200 or h < 200:
+        return None
+    view = crop(source, x, y, w, h)
+    images = []
+    for factor in SLOT_SCALES:
+        scale = CELL / (CELL_PER_HEIGHT * game_height * factor)
+        images.append((resize_capture(view, scale), scale, factor))
+
+    def inside(item) -> bool:
+        grid, _, scale = item
+        mid_x = (grid.x + grid.cols * grid.pitch_x / 2) / scale
+        mid_y = (grid.y + grid.rows * grid.pitch_y / 2) / scale
+        return x <= mid_x < x + w and y <= mid_y < y + h
+
+    others = [item for item in grids if not inside(item)]
+    panel = tuple(v * game_height for v in _STASH)
+    for small, scale, factor in images:
+        if factor == SMALL_CELL:
+            hits = [(hit, view, x, y, scale)
+                    for grid in find_sections(small.pixels, small.width, small.height)
+                    for hit in match_grid(small.pixels, small.width, small.height, grid, library)]
+            if hits:
+                return panel, hits, others, False
+    if len(others) < len(grids):
+        return None
+    # หมวด Tablet: ตาราง 12 ช่องแบบปกติแต่ช่องเล็กกว่า ของที่ชิดกันพื้นหลังต่อเป็นก้อนเดียวจนหาทีละช่องไม่เจอ
+    squares = [(hit, view, x, y, scale) for small, scale, factor in images if factor == SMALL_CELL
+               for grid in find_grids(small.pixels, small.width, small.height)
+               for hit in match_grid(small.pixels, small.width, small.height, grid, library)]
+    # แต่ละแท็บวาดช่องขนาดเดียว -> ค้นอัตราย่อที่ช่องพอดี CELL ก่อน เจอแล้วไม่ต้องค้นอีกขนาด
+    hits = []
+    sizes = [(slot_size(small.pixels, small.width, small.height), small, scale) for small, scale, _ in images]
+    # ไม่เห็นช่องเต็มช่องเลย = ไม่ใช่แท็บเฉพาะทาง (ฉากเกมก็มีก้อนสีน้ำเงินเล็ก ๆ)
+    for _, small, scale in sorted((s for s in sizes if s[0]), key=lambda s: abs(s[0] - CELL)):
+        hits = [(hit, view, x, y, scale) for hit in match_slots(small.pixels, small.width, small.height, library)]
+        if hits:
+            break
+    best: list[tuple[IconHit, Capture, int, int, float]] = []
+    for item in sorted(squares + hits, key=lambda i: i[0].score, reverse=True):
+        # ช่องเดียวที่แตกเป็นสองก้อนเจอได้สองครั้ง -> เก็บอันที่เหมือนกว่า
+        if all(max(abs(item[0].x / item[4] - b[0].x / b[4]), abs(item[0].y / item[4] - b[0].y / b[4]))
+               > CELL / item[4] / 2 for b in best):
+            best.append(item)
+    return (panel, best, others, not squares) if best else None

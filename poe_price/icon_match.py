@@ -31,6 +31,21 @@ CELL_PER_HEIGHT = 52.67 / 1080
 # โหมดจอย (controller UI) วาดกระเป๋าใหญ่กว่าตาราง Ritual ที่เปิดคู่กันเล็กน้อย -> ต้องลองทั้งสองขนาด
 CELL_SCALES = (1.0, 54.0 / 52.67)
 
+# แท็บ stash เฉพาะทางไม่ใช่ตาราง 12x12: ช่องมีกรอบลาย เว้นระยะไม่เท่ากัน จึงหาช่องจาก "พื้นหลังน้ำเงิน
+# ของช่องที่มีของ" แทน (match_slots). รูปวาดสองขนาด: เศษเสี้ยว/เดลิเรียมเท่ากระเป๋า แก่นสารเล็กกว่า 8%
+SMALL_CELL = 48.45 / 52.67
+SLOT_SCALES = (1.0, SMALL_CELL)
+_SLOT_MIN_AREA = 60     # พื้นหลังก้อนเล็กกว่านี้ (พิกเซลหลังย่อ) = ลายไอเทม ไม่ใช่ช่อง
+_SLOT_MAX = CELL + 8    # ก้อนใหญ่กว่านี้ = ฉากหลัง ไม่ใช่ช่องเดียว
+_SLOT_TRIES = 16    # ตำแหน่งที่ลองต่อก้อน (ตำแหน่งที่น่าใช่ที่สุดมาก่อน) กันฉากหลังสีน้ำเงินกินเวลา
+_SLOT_ENOUGH = 0.95     # เหมือนขนาดนี้แล้ว ไม่ต้องลองตำแหน่งอื่นของช่องเดียวกัน
+# แท็บขวดยา: ช่องเล็กแบบเดียวกัน กว้าง 12 ช่อง แต่แบ่งเป็นหมวด ๆ มีแถบหัวข้อ "Level xx-yy" คั่น
+# แต่ละหมวดจึงเริ่มคนละแนว (find_sections). หน่วย = พิกเซลหลังย่อ
+_GHOST = 190         # ช่องว่าง: จุดสว่างสุดมืดกว่านี้
+_SECTION_X = 17.5       # ขอบซ้ายของช่องแรก นับจากขอบซ้ายของหน้าต่างเกม
+_HEADER = range(13, 17) # ความสูงของแถบหัวข้อ
+_HEADER_GAP = 4         # ช่องแถวสุดท้ายของหมวดห่างจากแถบหัวข้อถัดไป
+
 MIN_SCORE = 0.84        # ภาพจริง: ของที่ถูกได้ 0.89-0.99, ของที่ไม่มีในฐานราคาได้ไม่เกิน 0.80
 CLEAR_SCORE = 0.80      # ต่ำกว่า MIN_SCORE ได้ถึงเท่านี้ ถ้าทิ้งห่างตัวรองชัดเจน (CLEAR_GAP)
 CLEAR_GAP = 0.10
@@ -189,14 +204,23 @@ class _Art:
         # กรอบของชิ้นที่จองไว้หนา ~2 พิกเซลชิดขอบ -> ตัดขอบออกทุกด้าน
         edge = max(1, cell * 3 // 32) if framed else 0
         alpha = small[3::4]
-        pixels = []
-        for p, a in enumerate(alpha):
-            if a > _ALPHA_MIN:
-                y, x = divmod(p, width)
-                if edge and (min(x, y) < edge or x >= width - edge or y >= h * cell - edge):
-                    continue
-                if not (stackable and ((x < tl_w and y < tl_h) or (x >= br_x and y >= br_y))):
-                    pixels.append(p)
+
+        def shown(badge: bool) -> list[int]:
+            pixels = []
+            for p, a in enumerate(alpha):
+                if a > _ALPHA_MIN:
+                    y, x = divmod(p, width)
+                    if edge and (min(x, y) < edge or x >= width - edge or y >= h * cell - edge):
+                        continue
+                    if not (stackable and ((x < tl_w and y < tl_h) or (badge and x >= br_x and y >= br_y))):
+                        pixels.append(p)
+            return pixels
+
+        pixels = shown(True)
+        if stackable and digits > 9 and not framed and len(pixels) < cell * cell * 0.08:
+            # รูปเรียวที่เลขหลายหลักบังไปเกือบครึ่ง (Breach Splinter 594 ชิ้น): เหลือให้เทียบน้อยเกิน
+            # จึงใช้มุมขวาล่างด้วย — ของแบบนี้ไม่มีตราตรงมุมนั้น
+            pixels = shown(False)
         self.where = tuple(p + c * count for c in range(3) for p in pixels)
         self.usable = len(pixels) >= max(2, cell * cell * 0.08)
         if self.usable:
@@ -655,8 +679,8 @@ def _closer(patch: bytes, a: _Template, b: _Template) -> bool:
 
 
 def _match_at(view: _View, x: int, y: int, shape, sheet: _Sheet, backs,
-              framed: bool = False, wide: bool = False) -> tuple[float, tuple[str, ...]] | None:
-    """(คะแนน, ไอคอนที่น่าจะใช่) ในตำแหน่งนี้; ได้หลายตัว = แยกไม่ออก. None = ไม่มีตัวไหนใช่.
+              framed: bool = False, wide: bool = False) -> tuple[float, tuple[str, ...], tuple[int, int]] | None:
+    """(คะแนน, ไอคอนที่น่าจะใช่, ระยะเลื่อนที่เข้ากันที่สุด) ในตำแหน่งนี้; ได้หลายตัว = แยกไม่ออก. None = ไม่มีตัวไหนใช่.
     ลองเลื่อน ±2 พิกเซล เพราะขอบตารางหลังย่อภาพไม่ลงพิกเซลพอดี. backs = สีพื้นหลังที่เป็นไปได้.
     wide = ค้นทั่วกว่า (ช้ากว่า): คัดตัวเลือกจากทุกระยะเลื่อนรวมแนวเฉียง และชั้นละเอียดตามต่อได้
     เมื่อจุดที่ดีที่สุดอยู่ขอบระยะค้น — รูปที่เหลื่อมเฉียง 2 พิกเซลหลุดจากการค้นแบบปกติ."""
@@ -726,9 +750,9 @@ def _match_at(view: _View, x: int, y: int, shape, sheet: _Sheet, backs,
     top, key, template, at = out[0]
     rivals = [o for o in out[1:] if o[0] >= top - TIE_MARGIN]
     if not rivals:
-        return top, (key,)
+        return top, (key,), at
     patch = patches(CELL // FINE, [at])[at]
-    return top, (key, *(o[1] for o in rivals if not _closer(patch, template, o[2])))
+    return top, (key, *(o[1] for o in rivals if not _closer(patch, template, o[2]))), at
 
 
 def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: IconLibrary,
@@ -817,4 +841,154 @@ def match_grid(pixels: bytes, width: int, height: int, grid: Grid, library: Icon
                 take(i, j, found)
     if missed is not None:
         missed += todo
+    return hits
+
+
+# ---- แท็บ stash เฉพาะทาง ------------------------------------------------------
+
+
+def find_sections(pixels: bytes, width: int, height: int) -> list[Grid]:
+    """ตารางของแต่ละหมวดในแท็บขวดยา (บนลงล่าง). [] = ไม่ใช่แท็บขวดยา.
+    จับจากแถบหัวข้อ: เส้นยาวเต็มความกว้างสองเส้นห่างกันเท่าความสูงแถบ — ตารางปกติไม่มีเส้นใกล้กันขนาดนี้."""
+    x0 = round(_SECTION_X)
+    span = 12 * CELL
+    if x0 + span > width:
+        return []
+    green = pixels[1::4]
+
+    def line(y: int) -> tuple[int, int]:
+        """(จำนวนช่องที่เห็นเส้นนอนตรงแถว y, ความชัดรวม)."""
+        rows = [green[at * width + x0:at * width + x0 + span] for at in (y, y - 2, y + 2)]
+        power = [2 * a - b - c for a, b, c in zip(*rows)]
+        return (sum(sum(v > 6 for v in power[i:i + CELL]) >= CELL * 0.6 for i in range(0, span, CELL)),
+                sum(min(40, v) for v in power if v > 0))
+
+    seen = [line(y) if 2 <= y < height - 2 else (0, 0) for y in range(height)]
+    power = [p if cells >= 10 else 0 for cells, p in seen]
+    lines = [y for y, v in enumerate(power) if v and v == max(power[max(0, y - 2):y + 3])]
+    headers: list[tuple[int, int]] = []
+    for top in lines:
+        bottom = next((y for y in lines if y - top in _HEADER), None)
+        if bottom is not None and (not headers or top > headers[-1][1]):
+            headers.append((top, bottom))
+
+    def ruled(y: int) -> bool:
+        """มีเส้นคั่นแถวช่องแถวนี้ไหม (แถวที่ของเต็มเห็นเส้นแค่บางช่อง)."""
+        return max((cells for cells, _ in seen[max(0, y - 2):y + 3]), default=0) >= 3
+
+    grids = []
+
+    def add(y: int, rows: int) -> None:
+        if rows > 0 and sum(ruled(y + j * CELL) for j in range(1, rows + 1)) >= rows * 0.6:
+            grids.append(Grid(_SECTION_X, y, 12, rows, clear=rows * 12))
+
+    if headers:
+        # หมวดบนสุดที่เลื่อนจนแถบหัวข้อหลุดขอบไปแล้ว: นับแถวขึ้นไปจากแถบหัวข้อแรก เท่าที่ยังเห็นเส้น
+        end, above = headers[0][0] - _HEADER_GAP, 0
+        while end - (above + 1) * CELL >= 2 and ruled(end - above * CELL) and ruled(end - (above + 1) * CELL):
+            above += 1
+        add(end - above * CELL, above)
+    for k, (_, bottom) in enumerate(headers):
+        y = bottom + 1
+        if k + 1 < len(headers):
+            room = headers[k + 1][0] - y
+            if not 2 <= room % CELL <= 8:  # แถวช่องต้องลงตัวพอดีก่อนถึงแถบหัวข้อถัดไป
+                continue
+        else:
+            room = max([at for at in lines if at > y], default=y) - y + 3
+        add(y, room // CELL)
+    return grids
+
+
+def _slot_boxes(pixels: bytes, width: int, height: int) -> list[tuple[int, int, int, int]]:
+    """ก้อนพิกเซลสีพื้นช่อง (น้ำเงินคล้ำ) ที่ติดกันและขนาดพอจะเป็นหนึ่งช่อง -> (x, y, กว้าง, สูง)."""
+    left = bytearray(
+        22 <= b <= 100 and b - (g if g > r else r) >= 8  # ประกายฟ้าสว่างของรูปไอเทมไม่ใช่พื้นช่อง
+        for b, g, r in zip(pixels[::4], pixels[1::4], pixels[2::4]))
+    boxes = []
+    at = left.find(1)
+    while at >= 0:
+        left[at] = 0
+        stack, blob = [at], []
+        while stack:
+            p = stack.pop()
+            blob.append(p)
+            x = p % width
+            for q, inside in ((p + 1, x + 1 < width), (p - 1, x > 0),
+                              (p + width, p + width < len(left)), (p - width, p >= width)):
+                if inside and left[q]:
+                    left[q] = 0
+                    stack.append(q)
+        if len(blob) >= _SLOT_MIN_AREA:
+            columns = [p % width for p in blob]
+            x, y = min(columns), min(blob) // width
+            w, h = max(columns) - x + 1, max(blob) // width - y + 1
+            if w <= _SLOT_MAX and h <= _SLOT_MAX:
+                boxes.append((x, y, w, h))
+        at = left.find(1, at)
+    return boxes
+
+
+def slot_size(pixels: bytes, width: int, height: int) -> int:
+    """ขนาดช่องที่เห็นเต็ม ๆ ในภาพนี้ (ค่ากลาง). 0 = ไม่เห็นเลย. ใช้เลือกอัตราย่อก่อนค้น จะได้ไม่ต้องค้นทุกขนาด."""
+    full = sorted(max(w, h) for _, _, w, h in _slot_boxes(pixels, width, height)
+                  if min(w, h) >= CELL - 6 and abs(w - h) <= 3)
+    return full[len(full) // 2] if full else 0
+
+
+def _is_ghost(pixels: bytes, width: int, x: int, y: int) -> bool:
+    """ช่องว่างของแท็บเฉพาะทางมีเงาจาง ๆ ของสิ่งที่ใส่ได้ ของจริงสว่างกว่ามาก (เลขจำนวนเกือบขาว)."""
+    return max(max(pixels[(at * width + x) * 4 + 1:(at * width + x + CELL) * 4:4])
+               for at in range(y, y + CELL)) < _GHOST
+
+
+def match_slots(pixels: bytes, width: int, height: int, library: IconLibrary) -> list[IconHit]:
+    """จำของช่องเดียวในช่องที่ไม่เรียงเป็นตาราง. ตำแหน่งไม่ได้มาจากเส้นตาราง จึงค้นกว้างแต่เข้มงวด
+    (WIDE_SURE) และคืนตำแหน่งหลังเลื่อนให้ตรงรูปแล้ว — เลขจำนวนอ่านจากตำแหน่งนี้ต่อ."""
+    if not library.by_shape.get((1, 1)):
+        return []
+    sheet = library.sheet((1, 1))
+    view = _View(pixels, width, 0, height)
+    hits: list[IconHit] = []
+
+    def starts(first: int, size: int) -> list[int]:
+        """จุดเริ่มที่เป็นไปได้ในแกนหนึ่ง กลางก้อนก่อน: รูปบังพื้นหลังไปบางส่วน ก้อนที่เห็นจึงชิดขอบไหนก็ได้."""
+        low, high = sorted((first, first + size - CELL))
+        middle = (low + high) // 2
+        return sorted(range(low - 3, high + 4), key=lambda at: (abs(at - middle), at))
+
+    # ก้อนใหญ่ก่อน: ช่องที่โดนบังมักอยู่แถวหรือคอลัมน์เดียวกับช่องที่เจอแล้ว จึงลองตำแหน่งนั้นก่อน
+    for bx, by, bw, bh in sorted(_slot_boxes(pixels, width, height), key=lambda b: min(b[2], b[3]), reverse=True):
+        whole = min(bw, bh) >= CELL - 4
+
+        def order(at: tuple[int, int]) -> tuple[float, float]:
+            away = max(abs(at[0] - bx - (bw - CELL) / 2), abs(at[1] - by - (bh - CELL) / 2))
+            if whole or not hits:
+                return 0.0, away
+            return max(min(abs(at[0] - h.x) for h in hits), min(abs(at[1] - h.y) for h in hits)), away
+
+        best = None
+        tried: list[tuple[int, int]] = []
+        for ax, ay in sorted(product(starts(bx, bw), starts(by, bh)), key=order):
+            # _match_at เลื่อนเองได้ 2-3 พิกเซล จุดที่ใกล้จุดที่ลองแล้วจึงข้ามได้
+            if (ax < 0 or ay < 0 or ax + CELL > width or ay + CELL > height
+                    or any(abs(ax - tx) < 3 and abs(ay - ty) < 3 for tx, ty in tried)):
+                continue
+            # ต้องเห็นพื้นหลังสีจริง ๆ: ช่องว่างมีเงารูปของจาง ๆ ที่เคยจำเป็นของจริงได้คะแนนถึง 0.97
+            bg = _background(pixels, width, ax, ay)
+            if bg is None or _is_ghost(pixels, width, ax, ay):
+                continue
+            if len(tried) >= _SLOT_TRIES:
+                break
+            tried.append((ax, ay))
+            found = _match_at(view, ax, ay, (1, 1), sheet, (bg,), wide=True)
+            if found is not None and (best is None or found[0] > best.score):
+                score, keys, (dx, dy) = found
+                best = IconHit(ax + dx, ay + dy, CELL, CELL,
+                               tuple(k for key in keys for k in library.same[key]), score)
+                # ก้อนเต็มช่องหรือตรงแนวช่องอื่น = รู้ตำแหน่งเกือบแน่ เจอแล้วพอ; นอกนั้นลองต่อเผื่อเหมือนกว่า
+                if score >= _SLOT_ENOUGH or whole or (hits and order((ax, ay))[0] <= 1):
+                    break
+        if best is not None:
+            hits.append(best)
     return hits

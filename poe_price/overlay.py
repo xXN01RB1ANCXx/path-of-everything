@@ -5,7 +5,8 @@
 
 ความปลอดภัย: overlay นี้ "วาดทับ" หน้าจอเฉย ๆ ไม่ได้ยุ่งกับหน้าต่างเกมหรือ
 หน่วยความจำเกมเลย. ตั้ง WS_EX_TRANSPARENT ให้คลิกทะลุทุกจุด และ WS_EX_NOACTIVATE
-ให้ไม่แย่งโฟกัสจากเกม.
+ให้ไม่แย่งโฟกัสจากเกม. ตัวรับเมาส์มีที่เดียวคือที่จับของตารางอันดับ (table_handle.py) ซึ่งเป็นหน้าต่างแยก
+ใหญ่เท่าตัวตาราง และมีเฉพาะตอนที่ตารางโชว์อยู่.
 """
 
 from __future__ import annotations
@@ -15,12 +16,14 @@ import os
 import sys
 import tkinter as tk
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from tkinter import font as tkfont
 
-from . import art
+from . import art, rank_table
 from .capture import Monitor
-from .lang import tr
+from .config import TableLayout
+from .rank_table import FAMILY as _FAMILY, GOLD as _GOLD, LINE as _EDGE, gem, panel
+from .table_handle import TableHandle, covers
 
 _GWL_EXSTYLE = -20
 _WS_EX_LAYERED = 0x00080000
@@ -43,8 +46,6 @@ _BG_PAD_Y = 2
 
 # ขนาดทุกอย่างข้างล่างเป็นพิกเซลบนจอสูง 1080 ที่ scale 100% — ตอนวาดคูณด้วย Overlay.px()
 # (จอละเอียดกว่า/DPI สูงกว่า/ผู้ใช้เลือกตัวใหญ่ = ใหญ่ตาม)
-# Leelawadee UI มีตัวไทยในตัว — ถ้าใช้ Segoe UI ตัวไทยจะถูกแทนด้วยฟอนต์อื่นที่บี้จนอ่านไม่ออก
-_FAMILY = "Leelawadee UI"
 _TEXT = 16
 _ICON = 22  # ความสูงไอคอน (รูปต้นฉบับ 64px)
 _STATUS_TEXT = 13
@@ -60,21 +61,12 @@ _PANEL_PAD = 10
 # ตำแหน่ง x ของแต่ละคอลัมน์ (อิงมุมซ้ายบนของ panel) + ความกว้างรวม
 _PANEL_COLS = ((0, "Rumour"), (175, "Map"), (330, "Mods"), (510, "Rating"))
 _PANEL_W = 576
-# ---- ตารางอันดับราคา (Ritual) + กรอบทอง ----
-_RANK_W = 286
-_RANK_ROW_H = 31
-_RANK_HEAD_H = 24
-_RANK_PICTURE = 25
-_RANK_TEXT = 13
-_RANK_SMALL_TEXT = 11
-_RANK_MAX = 12          # เกินนี้บอกแค่จำนวนที่เหลือ
+# ---- ตารางอันดับราคา (ตัวตารางอยู่ใน rank_table.py) ----
 _RANK_GAP = 36          # เว้นขอบหน้าต่าง Ritual ในเกม
 # กล่องข้อมูลไอเทมของเกมบนจอสูง 1080 (วัดจากคลิปจริง): ปกติอยู่กลางเหนือชิ้นของ กว้างข้างละไม่เกิน 350,
 # ของสูงตั้งแต่ 3 ช่องเปิดออกด้านข้างแทน ไกลได้ถึง 700
 _TIP_HALF = 350
 _TIP_SIDE = 700
-_GOLD = "#ffd24a"          # กรอบชิ้นแพงสุด: ต้องเด่นกว่าทองของเกม
-_EDGE = art.mix(art.GOLD_DIM, art.GOLD, .3)  # เส้นกรอบบางของป้าย/ตาราง
 
 # สีตามเทียร์ — ยิ่งดียิ่งสว่าง/เขียว, แย่ -> ส้ม/แดง, ไม่รู้จัก -> เทา
 _RATING_COLORS = {
@@ -146,6 +138,15 @@ class OverlayItem:
 
 
 class Overlay:
+    _table = TableLayout()  # ขนาด/ตำแหน่งตารางอันดับที่ผู้ใช้จัดไว้
+    _table_held = False     # กำลังเปิดหน้าจัดตาราง = ไม่วาดตารางจริงซ้อน
+    _handle: TableHandle | None = None
+    _rank_span: tuple[int, int] | None = None            # ขอบซ้าย/ขวาของตารางอันดับที่วาดอยู่
+    _rank_box: tuple[int, int, int, int] | None = None   # (x, y, กว้าง, สูง) ของมัน
+    _rank_drawn: tuple = ()                              # ค่าที่ใช้วาดครั้งล่าสุด (วาดใหม่ระหว่างย่อ-ขยาย)
+    on_table_grab = staticmethod(lambda: None)           # ผู้ใช้เริ่มจับตาราง
+    on_table_drop = staticmethod(lambda layout: None)    # ปล่อยแล้ว: ที่จัดใหม่ หรือ None = แค่คลิก
+
     def __init__(self, monitor: Monitor, alpha: int = _WINDOW_ALPHA, text_scale: int = 100) -> None:
         self._alpha = max(20, min(255, int(alpha)))
         self.monitor = monitor
@@ -174,7 +175,7 @@ class Overlay:
         self._icons: dict[tuple[str, int], tk.PhotoImage] = {}  # (หน่วย, ความสูง) -> รูปที่ย่อแล้ว
         self._measures: dict[int, tkfont.Font] = {}             # ฟอนต์ป้ายเล็ก ไว้วัดความกว้าง
         self._pictures: list[tk.PhotoImage] = []                # รูปในตารางอันดับ (Tk ไม่ถือ reference ให้)
-        self._rank_span: tuple[int, int] | None = None          # ขอบซ้าย/ขวาของตารางอันดับที่วาดอยู่
+        self._handle = TableHandle(self)
 
     # ---- จอ + ขนาด ----------------------------------------------------------
 
@@ -269,8 +270,8 @@ class Overlay:
     def show_status(self, text: str) -> None:
         """ข้อความสถานะบรรทัดเดียว มุมซ้ายบน."""
         self.canvas.delete("status")
-        pad, gem = self.px(10), self.px(4)
-        x = 10 + pad + 2 * gem + self.px(8)
+        pad, size = self.px(10), self.px(4)
+        x = 10 + pad + 2 * size + self.px(8)
         words = self.canvas.create_text(x, 10 + self.px(6), text=text, anchor="nw", fill=art.PRICE, tags="status",
                                         font=(_FAMILY, -self.px(_STATUS_TEXT), "bold"),
                                         width=self.monitor.width - x - 24)  # ยาวเกินจอ = ขึ้นบรรทัดใหม่
@@ -278,7 +279,7 @@ class Overlay:
         plate = self.canvas.create_rectangle(10, 10, right + pad, bottom + self.px(6), fill=art.VEIL,
                                              outline=_EDGE, tags="status")
         self.canvas.tag_lower(plate, words)
-        self._gem(10 + pad + gem, (10 + bottom + self.px(6)) / 2, gem, "status")
+        gem(self.canvas, 10 + pad + size, (10 + bottom + self.px(6)) / 2, size, "status")
         self._set_visible(True)
 
     def clear_status(self) -> None:
@@ -287,8 +288,7 @@ class Overlay:
 
     def render(self, items: list[OverlayItem]) -> None:
         """ลบของเก่าแล้ววาดใหม่ทั้งหมด. เรียกจาก Tk thread เท่านั้น."""
-        self._pictures.clear()
-        self._rank_span = None
+        self._forget_table()
         self.canvas.delete("all")
         for i, it in enumerate(items):
             self._draw_item(i, it)
@@ -360,19 +360,6 @@ class Overlay:
                 return size, None, font.metrics("linespace")
             size -= 1
 
-    def _gem(self, x: float, y: float, r: float, tag: str, color: str = art.GOLD) -> None:
-        """ผลึกข้าวหลามตัดเล็ก ๆ — ลายประจำโปรแกรม."""
-        self.canvas.create_polygon(x - r, y, x, y - r, x + r, y, x, y + r, fill=color, outline=art.VEIL, tags=tag)
-
-    def _panel(self, x: float, y: float, w: float, h: float, head: float, tag: str) -> None:
-        """พื้นตาราง: กรอบทองบาง เส้นใต้หัวตาราง ผลึกที่มุมทั้งสี่."""
-        c = self.canvas
-        c.create_rectangle(x, y, x + w, y + h, fill=art.VEIL, outline=_EDGE, tags=tag)
-        c.create_line(x + self.px(8), y + head, x + w - self.px(8), y + head, fill=_EDGE, tags=tag)
-        for cx in (x, x + w):
-            for cy in (y, y + h):
-                self._gem(cx, cy, self.px(4), tag)
-
     def draw_rumour_panel(self, rumours: list, x: float, y: float) -> None:
         """วาดตารางข่าวลือ Expedition (Rumour | Map | Mods | Rating) ที่พิกัด (x,y).
         rumours = list ของ Rumour (มี .name/.map/.mods/.rating). วาดทับของเดิม
@@ -388,7 +375,7 @@ class Overlay:
         font = (_FAMILY, -self.px(_PANEL_TEXT))
         head_font = (_FAMILY, -self.px(_PANEL_HEAD_TEXT), "bold")
 
-        self._panel(x, y, panel_w, height, pad + row_h - self.px(3), "rumour")
+        panel(c, self.px, x, y, panel_w, height, pad + row_h - self.px(3), "rumour")
         cx = x + pad
         cy = y + pad
         # หัวตาราง
@@ -419,17 +406,15 @@ class Overlay:
                       font=(_COMPACT_FAMILY, -self.px(12), "bold"))
         self._set_visible(True)
 
-    def _shorten(self, text: str, font: tkfont.Font, limit: float) -> str:
-        if font.measure(text) <= limit:
-            return text
-        while text and font.measure(text + "…") > limit:
-            text = text[:-1]
-        return text.rstrip() + "…"
-
-    def rank_place(self, width: int, height: int, areas) -> tuple[int, int]:
-        """มุมซ้ายบนของตารางอันดับ: ข้างตารางของในเกม ไม่ทับช่องของตารางไหนเลย. areas[0] = ตารางหลัก."""
+    def rank_place(self, width: int, height: int, areas, pos=None) -> tuple[int, int]:
+        """มุมซ้ายบนของตารางอันดับ: ที่ที่ผู้ใช้วางไว้ หรือข้างตารางของในเกม ไม่ทับช่องของตารางไหนเลย.
+        areas[0] = ตารางหลัก, pos = ที่ผู้ใช้วางไว้ (ดู TableLayout)."""
+        screen = self.monitor.width, self.monitor.height
+        if pos is not None:
+            return rank_table.inside(pos[0] * screen[0], pos[1] * screen[1],
+                                     width, height, screen)
         ax, ay, aw, ah = areas[0]
-        gap, edge = self.px(_RANK_GAP), 8
+        gap, edge = self.px(_RANK_GAP), rank_table.EDGE
         y = max(edge, min(round(ay), self.monitor.height - height - edge))
         right, left = round(ax + aw + gap), round(ax - gap - width)
         for x in (right, left):
@@ -438,7 +423,7 @@ class Overlay:
                 return x, y
         # ไม่มีที่ว่างพอ: ข้างที่กว้างกว่า (อาจทับกระเป๋า แต่ไม่ทับของที่กำลังเลือก)
         x = right if self.monitor.width - (ax + aw) >= ax else left
-        return max(edge, min(x, self.monitor.width - width - edge)), y
+        return rank_table.inside(x, y, width, height, screen)
 
     def tooltip_meets_ranking(self, x: float, w: float, tall: bool) -> bool:
         """กล่องข้อมูลที่เกมเปิดให้ของชิ้นนี้ (x, กว้าง w) น่าจะทับตารางอันดับไหม."""
@@ -455,78 +440,91 @@ class Overlay:
         """ซ่อนชั่วคราว (True) / โชว์คืน (False): ป้ายราคากับกรอบทอง, ตารางอันดับ. ไม่ได้ลบทิ้ง."""
         for tag, hidden in (("label", labels), ("gold", labels), ("rank", ranking)):
             self.canvas.itemconfigure(tag, state="hidden" if hidden else "normal")
+        if self._handle is not None and self._rank_box is not None:
+            if ranking:
+                self._handle.hide()
+            else:
+                self._handle.show(self._rank_box)
 
-    def draw_ranking(self, ranked: list, areas, title: str) -> None:
-        """ตารางแพงสุดก่อน (อันดับ | รูป | ชื่อ | ราคารวม) ข้างตารางของ. เรียกหลัง render()."""
-        from .ranking import details, display_name, thumbnail
+    def set_table(self, layout: TableLayout) -> None:
+        """ใช้กับการวาดครั้งต่อไป."""
+        self._table = layout
 
-        priced = [r for r in ranked if r.place is not None]
-        if not priced:
+    def hold_table(self, held: bool) -> None:
+        """True = เอาตารางอันดับออกและยังไม่วาดใหม่ จนกว่าจะ False แล้ววาดอีกครั้ง."""
+        self._forget_table()
+        self._table_held = held
+        self.canvas.delete("rank")
+
+    def table_px(self, scale: int):
+        """px() ของตารางอันดับที่ขนาด scale %."""
+        return lambda n: round(n * self._base_scale() * self._text_scale * scale / 100)
+
+    def draw_ranking(self, ranked: list, areas, title: str, total: tuple[str, str] | None = None) -> None:
+        """ตารางอันดับ + แถวผลรวม (total = ราคา, หน่วย) ตามที่ผู้ใช้จัดไว้. เรียกหลัง render()."""
+        if self._table_held:
             return
-        shown, unknown = priced[:_RANK_MAX], len(ranked) - len(priced)
-        rest = len(priced) - len(shown)
-        notes = [tr(f"อีก {rest} ชิ้นที่ถูกกว่า", f"{rest} more, cheaper")] if rest else []
-        if unknown:
-            notes.append(tr(f"? ไม่รู้ราคา {unknown} จุด", f"? {unknown} without a price"))
-        c, tags = self.canvas, "rank"
-        row_h, head_h, pad = self.px(_RANK_ROW_H), self.px(_RANK_HEAD_H), self.px(7)
-        width = self.px(_RANK_W)
-        height = head_h + row_h * len(shown) + (self.px(20) if notes else 0) + pad
-        x, y = self.rank_place(width, height, areas)
-        self._rank_span = (x, x + width)
+        self._rank_drawn = ranked, areas, title, total
+        drawn = rank_table.draw(self.canvas, self.table_px(self._table.scale), self._icon,
+                                lambda w, h: self.rank_place(w, h, areas, self._table.pos), self.monitor.height,
+                                ranked, title, total, self._table.rows, self._pictures)
+        if drawn is not None:
+            rank_table.grip(self.canvas, drawn, not self._table.rows, "rank")
+            self._set_table_box(drawn)
+            self._set_visible(True)
 
-        def font(size: int, weight: str = "normal") -> tkfont.Font:
-            return tkfont.Font(root=self.root, family=_FAMILY, size=-self.px(size), weight=weight)
+    def _set_table_box(self, box: tuple[int, int, int, int]) -> None:
+        self._rank_box, self._rank_span = box, (box[0], box[0] + box[2])
+        if self._handle is not None:
+            self._handle.show(box)
 
-        name_fonts = [font(_RANK_TEXT - n) for n in range(3)]  # ชื่อยาว = ตัวเล็กลงก่อนค่อยตัด
-        small, bold = font(_RANK_SMALL_TEXT), font(_RANK_TEXT, "bold")
-        self._panel(x, y, width, height, head_h, tags)
-        c.create_text(x + pad, y + head_h / 2, text=self._shorten(title, small, width - 2 * pad), anchor="w",
-                      fill=art.GOLD, font=small, tags=tags)
-        size = self.px(_RANK_PICTURE)
-        name_x = x + pad + self.px(20) + size + self.px(7)
-        for k, r in enumerate(shown):
-            top = y + head_h + k * row_h
-            mid = top + row_h / 2
-            best = r.place == 1
-            if best:
-                c.create_rectangle(x + 1, top + 1, x + width, top + row_h, fill=art.VEIL_BEST, outline="", tags=tags)
-            c.create_text(x + pad + self.px(8), mid, text=str(r.place), fill=_GOLD if best else art.UNKNOWN,
-                          font=bold, tags=tags)
-            pixels = r.row.picture
-            if pixels is not None:
-                cell = round((len(pixels.pixels) / (4 * pixels.w * pixels.h)) ** 0.5)
-                data = thumbnail(pixels.pixels, pixels.w * cell, pixels.h * cell, size,
-                                 art.rgb(art.VEIL_BEST if best else art.VEIL))
-                picture = tk.PhotoImage(data=data, format="PPM", master=self.root)
-                self._pictures.append(picture)
-                c.create_image(x + pad + self.px(20) + size / 2, mid, image=picture, tags=tags)
-            # ราคาชิดขวา ไอคอนหน่วยนำหน้าเสมอ (แต่ละแถวอาจใช้คนละหน่วย)
-            sure = not r.price.endswith("+")
-            price = c.create_text(x + width - pad, mid, text=r.price, anchor="e", font=bold,
-                                  fill=art.PRICE if sure else art.PRICE_UNSURE, tags=tags)
-            left = c.bbox(price)[0] - self.px(3)
-            icon = self._icon(r.unit, self.px(16))
-            if icon is not None:
-                c.create_image(left, mid, image=icon, anchor="e", tags=tags)
-                left -= icon.width()
-            room = left - self.px(6) - name_x
-            more = details(r)
-            shift = self.px(7) if more else 0
-            name = display_name(r.row.names)
-            fitting = next((f for f in name_fonts if f.measure(name) <= room), name_fonts[-1])
-            c.create_text(name_x, mid - shift, text=self._shorten(name, fitting, room),
-                          anchor="w", fill="#ffffff" if best else art.PARCHMENT, font=fitting, tags=tags)
-            if more:
-                c.create_text(name_x, mid + shift, text=self._shorten(more, small, room), anchor="w",
-                              fill=art.UNKNOWN, font=small, tags=tags)
-        if notes:
-            c.create_text(x + pad, y + height - pad, text=" · ".join(notes), anchor="sw",
-                          fill=art.UNKNOWN, font=small, tags=tags)
-        self._set_visible(True)
+    def _forget_table(self) -> None:
+        """ตารางที่วาดอยู่กำลังจะหายไป. ถ้าผู้ใช้ลากค้างอยู่ ถือว่าปล่อยตรงนั้น."""
+        if self._handle is not None:
+            self._handle.drop()
+            self._handle.hide()
+        self._pictures.clear()
+        self._rank_span = self._rank_box = None
+
+    # ---- ลากตารางบนเกม (ที่จับเรียก) -------------------------------------------
+
+    @property
+    def table_scale(self) -> int:
+        return self._table.scale
+
+    def on_table(self, x: float, y: float) -> bool:
+        """เมาส์อยู่บนตารางอันดับ หรือกำลังลากมันอยู่ไหม (แม้ตารางหลบกล่องข้อมูลของเกมอยู่)."""
+        if self._handle is not None and self._handle.dragging:
+            return True
+        return self._rank_box is not None and covers(self._rank_box, x, y)
+
+    def place_table(self, x: float, y: float) -> None:
+        """ย้ายตารางที่วาดอยู่ไปให้มุมซ้ายบนอยู่ที่ (x, y) ไม่ให้ตกจอ."""
+        old_x, old_y, w, h = self._rank_box
+        screen = self.monitor.width, self.monitor.height
+        new_x, new_y = rank_table.inside(x, y, w, h, screen)
+        self.canvas.move("rank", new_x - old_x, new_y - old_y)
+        self._table = replace(self._table, pos=(new_x / screen[0], new_y / screen[1]))
+        self._set_table_box((new_x, new_y, w, h))
+
+    def scale_table(self, scale: int, start: tuple[int, int, int, int]) -> None:
+        """วาดตารางใหม่ที่ขนาด scale %. start = ตารางตอนเริ่มลาก: มุมซ้ายบนอยู่กับที่."""
+        if scale == self._table.scale:
+            return
+        self._table = replace(self._table, scale=scale,
+                              pos=(start[0] / self.monitor.width, start[1] / self.monitor.height))
+        self.canvas.delete("rank")
+        self._pictures.clear()
+        self.draw_ranking(*self._rank_drawn)
+
+    def table_grabbed(self) -> None:
+        self.on_table_grab()
+
+    def table_dropped(self, moved: bool) -> None:
+        self.on_table_drop(self._table if moved else None)
 
     def clear(self) -> None:
-        self._pictures.clear()
+        self._forget_table()
         self.canvas.delete("all")
         self._set_visible(False)
 

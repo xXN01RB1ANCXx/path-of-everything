@@ -65,6 +65,7 @@ class App:
     _market_win = None               # หน้าต่างเช็คไอเทมล่าสุด (อาจซ่อนอยู่ F10 เรียกกลับได้)
     _tray: TrayIcon | None = None
     _rumours = False                 # ผล F9 ที่โชว์อยู่มีตารางข่าวลือไหม
+    _table_win = None                # หน้าจัดตารางอันดับที่เปิดอยู่
     _watching = False                # เคยถามสถานะปุ่มเมาส์ตั้งแต่ป้ายชุดนี้ขึ้นแล้วไหม
 
     def __init__(self, config: AppConfig) -> None:
@@ -77,6 +78,8 @@ class App:
         set_dpi_aware()
         self.repo = PriceRepository(league=config.league)
         self.overlay = Overlay(game_monitor(), alpha=config.window_alpha, text_scale=config.text_scale)
+        self.overlay.set_table(config.table)
+        self.overlay.on_table_grab, self.overlay.on_table_drop = self._cancel_hide, self._table_dropped
         self.queue: queue.Queue = queue.Queue()
         self._engine = None
         self._hotkeys: HotkeyListener | None = None
@@ -391,10 +394,10 @@ class App:
     def _hide_all(self) -> None:
         """ล้างป้ายทุกแบบออกจากจอ + ยกเลิกตัวจับเวลา."""
         self._cancel_hide()
-        self.overlay.clear()
         self._showing = False
         self._popup = None
         self._icon_rows = None
+        self.overlay.clear()  # หลังสุด: ถ้าลากตารางค้างอยู่ จะเรียก _table_dropped ซึ่งต้องรู้ว่าไม่มีป้ายแล้ว
 
     def _drop_stale_labels(self) -> None:
         """ผู้เล่นคลิก/กด Esc แล้วป้ายเดิมอาจไม่ตรงกับของบนจอ (สุ่มของใหม่ ปิดหน้าต่าง) -> เก็บป้าย.
@@ -424,13 +427,21 @@ class App:
 
     def _keeps_labels(self, x: float, y: float) -> bool:
         """คลิกนี้ไม่ทำให้ป้ายเก่า -> ป้ายยังใช้ได้.
-        F7: คลิกในช่องของ (เลือก/จอง) หรือปุ่มจองของ Ritual ไม่ได้เปลี่ยนชุดของ
+        F7: คลิก/ลากตารางอันดับของเราเอง เกมไม่ได้รับคลิกนั้น
+        คลิกในช่องของ (เลือก/จอง) หรือปุ่มจองของ Ritual ไม่ได้เปลี่ยนชุดของ
         ปุ่มนาฬิกาทรายอยู่เหนือตาราง ช่องที่ 10-11 จากซ้าย (วัดจากหน้าต่าง Favours จริง).
         F9: เก็บทุกคลิก เพราะคลิกแถวรางวัล Runeshape = เลือกแล้วหน้าต่างปิดทันที
         ยกเว้นตารางข่าวลือ ที่ต้องอ่านต่อระหว่างคลิกเลือกแมพ."""
         if self._icon_rows is None:
             return self._popup is None and self._rumours
-        for left, top, width, height in {r.area for r in self._icon_rows if r.area is not None}:
+        if self.overlay.on_table(x, y):
+            return True
+        for (left, top, width, height), special in {(r.area, r.special) for r in self._icon_rows
+                                                    if r.area is not None}:
+            if special:  # แท็บเฉพาะทางมีปุ่มสลับหมวดอยู่ในแผงเดียวกัน -> เก็บเฉพาะคลิกที่ตัวของ
+                if any(r.special and r.under(x, y) for r in self._icon_rows):
+                    return True
+                continue
             cell = width / 12
             if left <= x < left + width and top <= y < top + height:
                 return True
@@ -440,13 +451,14 @@ class App:
 
     def _make_way_for_tooltip(self) -> None:
         """เมาส์อยู่บนของที่มีป้าย = เกมเปิดกล่องข้อมูลทับแถวนั้น ป้ายเราจะบังตัวหนังสือ -> หลบจนกว่าเมาส์จะออก.
-        ตารางอันดับอยู่ข้าง ๆ จึงหลบเฉพาะตอนที่กล่องน่าจะไปถึง. ใช้แค่ตำแหน่งเมาส์ ไม่จับภาพ."""
+        ตารางอันดับอยู่ข้าง ๆ จึงหลบเฉพาะตอนที่กล่องน่าจะไปถึง. ใช้แค่ตำแหน่งเมาส์ ไม่จับภาพ.
+        เมาส์อยู่บนตารางเอง = ไม่หลบ ไม่งั้นตารางที่วางทับช่องของจะจับลากกลับไม่ได้อีกเลย."""
         if self._icon_rows is None:
             return
         from .clipboard import cursor_pos
 
         x, y = self.overlay.local(*cursor_pos())
-        item = next((r for r in self._icon_rows if r.under(x, y)), None)
+        item = None if self.overlay.on_table(x, y) else next((r for r in self._icon_rows if r.under(x, y)), None)
         covered = (False, False)
         if item is not None:
             cell = item.area[2] / 12 if item.area is not None else item.w
@@ -498,7 +510,7 @@ class App:
         """draft = ค่าที่แก้ค้างไว้แต่ยังไม่บันทึก (ตอนสลับภาษา) ให้โชว์แทนค่าจริง."""
         from .settings import open_settings
 
-        win = self._settings_win
+        win = self._table_win or self._settings_win  # จัดตารางอยู่ = หน้าตั้งค่าซ่อนรออยู่ข้างหลัง
         if win is not None and win.winfo_exists():
             win.lift()
             win.focus_force()
@@ -507,7 +519,48 @@ class App:
             self.overlay.root, replace(self.config, **(draft or {})), self._apply_settings,
             self._refresh_now, lambda: self.queue.put(("quit", None)), leagues=self._leagues,
             # ผ่าน queue: หน้านี้จะถูกปิดแล้วเปิดใหม่ ต้องรอให้ปุ่มที่กดทำงานจบก่อน
-            on_language=lambda code: self.queue.put(("language", code)))
+            on_language=lambda code: self.queue.put(("language", code)), on_table=self._arrange_table)
+
+    def _arrange_table(self) -> None:
+        """เปิดหน้าจัดตารางอันดับบนจอเกม. หน้าตั้งค่าซ่อนไว้ (ค่าที่แก้ค้างไม่หาย) แล้วกลับมาเมื่อเสร็จ."""
+        from .table_editor import open_table_editor
+
+        self._follow_game()
+        self.overlay.hold_table(True)
+        win = self._settings_win
+        win.grab_release()
+        win.withdraw()
+        self._table_win = open_table_editor(self.overlay, self.config.table, self._table_done)
+
+    def _table_done(self, layout) -> None:
+        """layout = ที่จัดใหม่ (บันทึกทันที), None = ยกเลิก."""
+        self._table_win = None
+        if layout is not None:
+            self._keep_table(layout)
+            self.overlay.set_table(layout)
+        self.overlay.hold_table(False)
+        self._redraw()
+        win = self._settings_win
+        if win is not None and win.winfo_exists():
+            win.deiconify()
+            win.grab_set()
+            win.focus_force()
+
+    def _keep_table(self, layout) -> None:
+        c = self.config
+        c.table_rows, c.table_scale, c.table_pos = layout.rows, layout.scale, layout.pos
+        self._save_config()
+
+    def _table_dropped(self, layout) -> None:
+        """ผู้ใช้ปล่อยตารางที่ลากบนเกม. layout = ที่จัดใหม่ (บันทึกทันที), None = แค่คลิก."""
+        self._watching = False  # การกดเมาส์ครั้งนี้เป็นของตาราง ไม่ใช่คลิกในเกม
+        if self._icon_rows is not None:
+            self._hide_after(self.config.auto_hide)
+        if layout is not None:
+            self._keep_table(layout)
+            key = self.config.settings_key
+            self._status(tr(f"จำที่และขนาดตารางแล้ว — คืนค่าเดิม: {key} → จัดตาราง",
+                            f"Table place and size saved — to reset: {key} → arrange the table"))
 
     def _apply_settings(self, new: dict) -> None:
         c = self.config
@@ -549,6 +602,8 @@ class App:
         """เปลี่ยนภาษาทันที + จำไว้ ไม่ต้องกดบันทึก. หน้าตั้งค่าเปิดอยู่ = เปิดใหม่ที่เดิมโดยค่าที่แก้ค้างไว้ไม่หาย."""
         if code == self.config.language:
             return
+        if self._table_win is not None:
+            self._table_win.cancel()  # ข้อความบนหน้านั้นเป็นภาษาเดิม
         self.config.language = code
         self._use_language()
         if not self._redraw():
@@ -845,7 +900,7 @@ class App:
             for r in rows:
                 if r.matched:
                     e = r.result.entry
-                    val = "no-market" if not e.has_market_data else f"{e.exalted_value:g}ex"
+                    val = f"jump x{e.jump:.0f}" if e.jump else "no-market" if not e.has_market_data else f"{e.exalted_value:g}ex"
                     tag = f"-> {r.result.key} [{r.result.method}] {val}"
                 elif r.result.is_gem:
                     tag = "-> gem unknown (?)"
@@ -877,7 +932,7 @@ class App:
     def _render_icons(self) -> None:
         """ราคารวมทั้งกอง มุมล่างซ้ายของแต่ละช่อง + ตารางอันดับ + กรอบทองที่ชิ้นแพงสุด.
         ลงท้าย + = รูปนี้เป็นได้หลายอย่าง ราคาอย่างน้อยเท่านี้."""
-        from .ranking import main_rows, rank_rows, show_price
+        from .ranking import main_rows, rank_rows, show_price, total_price
 
         c = self.config
         items = []
@@ -901,7 +956,8 @@ class App:
                                     f"{c.currency}, whole stack · {c.currency_key} changes currency"),
                                  unit=c.currency, color=art.PARCHMENT))
         self.overlay.render(items)
-        self._render_ranking(rank_rows(main_rows(self._icon_rows), c.currency))
+        ranked = rank_rows(main_rows(self._icon_rows), c.currency)
+        self._render_ranking(ranked, total_price(ranked, c.currency))
         self._covered = (False, False)  # เพิ่งวาดใหม่ทั้งหมด
         self._make_way_for_tooltip()
         hint = tr(" · + = อาจแพงกว่านี้ กด Ctrl+C ดูตัวจริง",
@@ -914,7 +970,7 @@ class App:
             f"{c.currency_key} currency"))
         self._hide_after(c.auto_hide)
 
-    def _render_ranking(self, ranked) -> None:
+    def _render_ranking(self, ranked, total) -> None:
         best = [r for r in ranked if r.place == 1]
         if not best:
             return
@@ -924,7 +980,8 @@ class App:
         areas = [main, *{r.area for r in self._icon_rows if r.area not in (None, main)}]
         at = time.strftime("%H:%M", time.localtime(self._icon_time)) if self._icon_time else ""
         when = tr(f" · ราคาเมื่อ {at}", f" · prices from {at}") if at else ""
-        self.overlay.draw_ranking(ranked, areas, tr("แพงสุดก่อน (รวมทั้งกอง)", "Most valuable first (whole stack)") + when)
+        self.overlay.draw_ranking(ranked, areas, tr("แพงสุดก่อน (รวมทั้งกอง)", "Most valuable first (whole stack)") + when,
+                                  total)
 
     def _render_rows(self) -> None:
         items = self._rows_to_items(self._last_rows, None, self.config.currency)

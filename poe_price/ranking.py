@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .clip_price import fmt_price
 from .icon_scan import IconRow, fmt_compact
 from .lang import tr
 
@@ -30,14 +31,24 @@ def show_price(row: IconRow, unit: str) -> tuple[str, str] | None:
     total = row.total(unit)
     if total is None:
         return None
-    value, sure = total
-    if value < _TOO_SMALL:
-        others = {u: row.total(u)[0] for u in _WORTH}
-        readable = {u: v for u, v in others.items() if v >= _READABLE}
+    if total[0] < _TOO_SMALL:
+        values = {u: row.total(u)[0] for u in _WORTH}
+        enough = {u: v for u, v in values.items() if v >= _READABLE}
         # หน่วยใหญ่สุดที่ยังอ่านรู้เรื่อง; ถูกมากทุกหน่วย = หน่วยที่ให้เลขมากสุด
-        unit = min(readable, key=readable.get) if readable else max(others, key=others.get)
-        value = others[unit]
-    return fmt_compact(value) + ("" if sure else "+"), unit
+        unit = min(enough, key=enough.get) if enough else max(values, key=values.get)
+    return fmt_compact(row.total(unit)[0]) + ("" if total[1] else "+"), unit
+
+
+def total_price(ranked: list[Ranked], unit: str) -> tuple[str, str] | None:
+    """(ผลรวมของทุกแถวที่มีราคา ไม่ใช่แค่แถวที่โชว์, หน่วย). รวมจากค่าเต็ม ไม่ใช่เลขที่ปัดแล้ว.
+    มีแถวไหนลงท้าย + ผลรวมก็ลงท้าย +. มีราคาไม่ถึง 2 แถว -> None (ซ้ำกับแถวเดียวที่โชว์อยู่)."""
+    priced = [r for r in ranked if r.place is not None]
+    if len(priced) < 2:
+        return None
+    if sum(r.row.total(unit)[0] for r in priced) < _READABLE:
+        unit = priced[0].unit  # ของถูกทั้งตาราง: ใช้หน่วยเดียวกับแถวบนสุด ไม่ใช่ 0.01418 divine
+    totals = [r.row.total(unit) for r in priced]
+    return fmt_price(sum(t[0] for t in totals)) + ("" if all(t[1] for t in totals) else "+"), unit
 
 
 def main_rows(rows: list[IconRow]) -> list[IconRow]:

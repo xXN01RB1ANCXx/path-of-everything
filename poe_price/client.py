@@ -87,6 +87,10 @@ class PriceFetchError(RuntimeError):
     """ดึงข้อมูลไม่สำเร็จ (HTTP error / network / JSON เพี้ยน)."""
 
 
+class PriceTimeout(PriceFetchError):
+    """เซิร์ฟเวอร์เงียบเกินเวลา (ต่อใหม่ทันทีมักได้ ต่างจาก HTTP error ที่ถามซ้ำก็ได้คำตอบเดิม)."""
+
+
 @dataclass(frozen=True)
 class PriceFeed:
     """ราคาทั้งลีกจากเซิร์ฟเวอร์หนึ่งก้อน. หมวดที่ไม่มีใน parts = เซิร์ฟเวอร์ยังไม่มีให้."""
@@ -122,7 +126,8 @@ def _get(path: str, timeout: float) -> tuple[bytes, float]:
     except urllib.error.HTTPError as exc:
         raise PriceFetchError(f"{path}: HTTP {exc.code}") from exc
     except (OSError, ValueError, zlib.error, http.client.HTTPException) as exc:
-        raise PriceFetchError(f"{path}: {exc!r}") from exc
+        late = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+        raise (PriceTimeout if late else PriceFetchError)(f"{path}: {exc!r}") from exc
 
 
 def _http_date(value: str | None) -> float:
@@ -200,7 +205,8 @@ def parse_response(raw: str | dict) -> dict[str, PriceEntry]:
         key = normalize(name_map[line_id])
         if not key:
             continue
-        result[key] = replace(to_entry(line.get("primaryValue"), icon_url(key)), trend=_trend(line))
+        result[key] = replace(to_entry(line.get("primaryValue"), icon_url(key)),
+                              trend=_trend(line), traded=_traded(line))
 
     return result
 
@@ -247,6 +253,12 @@ def _trend(line: dict) -> tuple[float, ...]:
     """กราฟเล็ก 7 วันของ poe.ninja (ยูนีคใช้ชื่อ sparkLine, ของแลกเปลี่ยนใช้ sparkline). วันที่ไม่มีข้อมูลข้ามไป."""
     line = line.get("sparkLine") or line.get("sparkline") or {}
     return tuple(float(n) for n in line.get("data") or () if isinstance(n, (int, float)))
+
+
+def _traded(line: dict) -> float | None:
+    """ซื้อขายไปกี่ชิ้น = มูลค่าซื้อขายรวม / ราคาต่อชิ้น. ไม่มีข้อมูล -> None."""
+    price, volume = line.get("primaryValue"), line.get("volumePrimaryValue")
+    return volume / price if price and isinstance(volume, (int, float)) else None
 
 
 # ตัวคั่นของ key ราคาแยกตามฐาน ("ชื่อ|ฐาน"). normalize() ลบ "|" ทิ้งเสมอ จึงไม่มีทาง

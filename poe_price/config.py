@@ -34,6 +34,20 @@ def config_path() -> str:
     return os.path.join(data_dir(), "config.json")
 
 
+DEFAULT_ROWS, MAX_ROWS = 12, 20       # แถวในตารางอันดับ
+MIN_SCALE, MAX_SCALE = 70, 200        # % ของขนาดตารางอันดับ
+
+
+@dataclass(frozen=True, slots=True)
+class TableLayout:
+    """ตารางอันดับ/ผลรวมที่ผู้ใช้จัดไว้. rows 0 = ผลรวมอย่างเดียว; scale = % คูณกับขนาดตัวหนังสือบนจอ;
+    pos = มุมซ้ายบนเป็นสัดส่วนของจอ (เปลี่ยนความละเอียดแล้วยังอยู่ที่เดิม), None = โปรแกรมเลือกให้."""
+
+    rows: int = DEFAULT_ROWS
+    scale: int = 100
+    pos: tuple[float, float] | None = None
+
+
 @dataclass
 class AppConfig:
     league: str = DEFAULT_LEAGUE  # ลีกจบเมื่อไหร่ app ย้ายให้เองตอนเปิด (ดู leagues.py)
@@ -44,6 +58,10 @@ class AppConfig:
     show_unmatched: bool = False        # โชว์บรรทัดที่จับคู่ไม่ได้ด้วยไหม
     window_alpha: int = 190             # ความโปร่งแสงของ overlay (0-255; มาก=ทึบ)
     text_scale: int = 100               # ขนาดตัวหนังสือบนจอเป็น % (TEXT_SCALE_CHOICES)
+    # ตารางอันดับ/ผลรวม (F7) ที่จัดไว้ในหน้าจัดตาราง — ความหมายดู TableLayout
+    table_rows: int = DEFAULT_ROWS
+    table_scale: int = 100
+    table_pos: tuple[float, float] | None = None
     # ปุ่มลัด (ชื่อปุ่ม เช่น "F9") — ตั้งได้ผ่านหน้า Settings.
     # default เลี่ยง F5 (มักชนปุ่มในเกม) ใช้ F9/F6
     toggle_key: str = "F9"
@@ -56,6 +74,10 @@ class AppConfig:
     clipboard_mode: bool = True
     card_on_copy: bool = True           # Ctrl+C บน unique/rare/magic = เปิดหน้าต่างเช็คไอเทมเลย (ไม่เอา = ป้ายราคาเล็ก)
     language: str = DEFAULT_LANGUAGE   # ภาษาของโปรแกรม (lang.LANGUAGES)
+
+    @property
+    def table(self) -> TableLayout:
+        return TableLayout(self.table_rows, self.table_scale, self.table_pos)
 
     def save(self, path: str | None = None) -> None:
         path = path or config_path()
@@ -100,6 +122,10 @@ class AppConfig:
         region = data.get("region")
         if not (isinstance(region, list) and len(region) == 4 and all(isinstance(n, int) for n in region)):
             region = None
+        pos = data.get("table_pos")
+        if not (isinstance(pos, list) and len(pos) == 2
+                and all(isinstance(n, (int, float)) and 0 <= n <= 1 for n in pos)):  # NaN ก็ไม่ผ่าน
+            pos = None
         currency = text("currency")
         language = text("language")
         text_scale = number("text_scale")
@@ -111,6 +137,9 @@ class AppConfig:
             show_unmatched=flag("show_unmatched"),
             window_alpha=number("window_alpha"),
             text_scale=text_scale if text_scale in TEXT_SCALE_CHOICES else default.text_scale,
+            table_rows=max(0, min(MAX_ROWS, number("table_rows"))),
+            table_scale=max(MIN_SCALE, min(MAX_SCALE, number("table_scale"))),
+            table_pos=tuple(pos) if pos else None,
             toggle_key=text("toggle_key"),
             currency_key=text("currency_key"),
             icon_key=text("icon_key"),

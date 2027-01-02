@@ -98,9 +98,10 @@ def open_help(parent: tk.Misc) -> tk.Toplevel:
 
 
 def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, on_quit=None,
-                  leagues: list[str] | None = None, on_language=None) -> tk.Toplevel:
+                  leagues: list[str] | None = None, on_language=None, on_table=None) -> tk.Toplevel:
     """หน้าตั้งค่า. on_language(รหัสภาษา) ถูกเรียกทันทีที่กดปุ่มภาษา — ผู้เรียกเปิดหน้านี้ใหม่เป็นภาษานั้นเอง
-    โดยอ่านค่าที่แก้ค้างไว้จาก win.values() ก่อนปิดหน้าเดิม."""
+    โดยอ่านค่าที่แก้ค้างไว้จาก win.values() ก่อนปิดหน้าเดิม. on_table() = เปิดหน้าจัดตารางอันดับ (ผู้เรียกซ่อน
+    หน้านี้ระหว่างนั้นเอง; หน้าจัดตารางบันทึกของมันเอง จึงไม่อยู่ใน values())."""
     win = tk.Toplevel(parent)
     win.title(f"{DISPLAY_NAME} — {tr('ตั้งค่า (Settings)', 'Settings')}")
     win.attributes("-topmost", True)
@@ -202,6 +203,10 @@ def open_settings(parent: tk.Misc, config: AppConfig, on_save, on_refresh=None, 
     hide_choices = {_hide_label(n): n for n in sorted({*AUTO_HIDE_CHOICES, config.auto_hide})}
     hide_var = tk.StringVar(value=_hide_label(config.auto_hide))
     choice(left, 8, hide_var, list(hide_choices))
+
+    if on_table is not None:
+        ttk.Button(left, text=tr("จัดตารางอันดับ / ผลรวม (Price table)", "Arrange the price table / total"),
+                   style="Set.TButton", command=on_table).grid(row=9, column=0, columnspan=2, sticky="ew", pady=(6, 4))
 
     # ---- ขวา: ปุ่มลัด ----
     section(right, 0, tr("ปุ่มลัด", "Hotkeys"))

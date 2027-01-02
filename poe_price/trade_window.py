@@ -18,8 +18,8 @@ from .clip_price import entry_value, fmt_price, reliability, week_range
 from .config import DISPLAY_NAME, NOT_AFFILIATED
 from .item_text import ParsedItem
 from .lang import tr
-from .trade_link import (LISTED, PRICES, STATUSES, Listing, Mod, build_query, build_url, default_picks, item_type,
-                         parse_mods, parse_properties)
+from .trade_link import (LISTED, PRICES, STATUSES, Listing, Mod, build_query, build_url, default_picks, is_waystone,
+                         item_type, parse_mods, parse_properties, parse_waystone)
 
 _DIM = art.MIST
 _RED = art.RED
@@ -29,7 +29,8 @@ _GOOD_ROLL = 80    # % ขึ้นไป = สีเขียว
 _PANEL = 0.62      # หน้าต่างกระเป๋า (ขวา) / stash (ซ้าย) ของเกมกว้างเท่านี้ของความสูงจอ
 
 _KINDS = {"explicit": ("", ""), "implicit": ("ติดฐาน", "implicit"), "crafted": ("คราฟต์", "crafted"),
-          "rune": ("รูน", "rune"), "skill": ("สกิล", "skill"), "property": ("รวม", "total")}  # ที่เหลือใช้คำของเกม
+          "rune": ("รูน", "rune"), "skill": ("สกิล", "skill"), "property": ("รวม", "total"),
+          "waystone": ("", "")}  # ที่เหลือใช้คำของเกม
 # ป้ายของช่องเลือก — รหัสอยู่ใน trade_link
 _STATUS = {"securable": ("ซื้อได้ทันที", "Instant buyout"), "available": ("ซื้อทันที + นัดเจอ", "Instant + in person"),
            "online": ("นัดเจอ (ออนไลน์)", "In person (online)"), "any": ("ทุกแบบ", "Any way to buy")}
@@ -52,13 +53,13 @@ def badge(mod: Mod) -> str:
 
 
 def sections(mods: list[Mod]) -> list[tuple[str, list[int]]]:
-    """ลำดับที่โชว์: ม็อดติดฐาน/รูน -> prefix -> suffix -> ค่ารวมของชิ้น. คืน (ชื่อกลุ่ม, เลขม็อดใน mods).
+    """ลำดับที่โชว์: ค่าของ Waystone -> ม็อดติดฐาน/รูน -> prefix -> suffix -> ค่ารวมของชิ้น. คืน (ชื่อกลุ่ม, เลขม็อดใน mods).
     ข้อความที่ไม่บอกว่าเป็น prefix หรือ suffix (ยูนีค / แบบสั้น) = กลุ่มเดียว ไม่มีหัวข้อ."""
-    if not any(m.affix for m in mods):
+    if not any(m.affix or m.kind == "waystone" for m in mods):
         return [("", list(range(len(mods))))]
-    groups: dict[str, list[int]] = {"": [], "prefix": [], "suffix": [], "property": []}
+    groups: dict[str, list[int]] = {"waystone": [], "": [], "prefix": [], "suffix": [], "property": []}
     for i, mod in enumerate(mods):
-        groups[mod.affix or ("property" if mod.kind == "property" else "")].append(i)
+        groups[mod.affix or (mod.kind if mod.kind in ("property", "waystone") else "")].append(i)
     return [(name, rows) for name, rows in groups.items() if rows]
 
 
@@ -93,9 +94,8 @@ class TradeWindow(tk.Toplevel):
         self.league = league
         self.listing = listing or Listing()
         self._on_open = on_open
-        mods = parse_mods(text, item.item_class)
-        self.mods = mods + parse_properties(text)
-        picked = default_picks(item, mods)
+        self.mods = parse_mods(text, item.item_class) + parse_properties(text) + parse_waystone(text, item)
+        picked = default_picks(item, self.mods)
         self.ticks = [tk.BooleanVar(self, value=i in picked) for i in range(len(self.mods))]
         self.lows = [tk.StringVar(self) for _ in self.mods]
         self.highs = [tk.StringVar(self) for _ in self.mods]
@@ -169,7 +169,8 @@ class TradeWindow(tk.Toplevel):
                 wide(self._section_head(frm, name, indexes), sticky="ew", pady=(8, 2))
             for i in indexes:
                 self._mod_row(frm, next(rows), i, self.mods[i])
-        if not any(m.ids and m.kind != "property" for m in self.mods):
+        plain_waystone = is_waystone(self.item) and self.item.rarity == "Normal"  # ไม่มีม็อดอยู่แล้ว
+        if not plain_waystone and not any(m.ids and m.kind not in ("property", "waystone") for m in self.mods):
             wide(ttk.Label(frm, text=tr("อ่านม็อดของชิ้นนี้ไม่ได้ (อ่านได้เฉพาะเกมภาษาอังกฤษ)",
                                         "Could not read this item's mods (English game client only)"),
                            style="Market.Dim.TLabel"), sticky="w")
@@ -249,7 +250,8 @@ class TradeWindow(tk.Toplevel):
 
     def _section_head(self, frm: ttk.Frame, name: str, indexes: list[int]) -> ttk.Frame:
         """หัวข้อกลุ่ม: PREFIX  3 ม็อด ————. hybrid หลายบรรทัดนับเป็นตัวเดียว."""
-        title, color = _SIDES.get(name) or (tr("ค่ารวมของชิ้นนี้", "Item totals"), _DIM)
+        title, color = _SIDES.get(name) or ((tr("ค่าของ Waystone", "Waystone values"), art.GOLD) if name == "waystone"
+                                            else (tr("ค่ารวมของชิ้นนี้", "Item totals"), _DIM))
         box = ttk.Frame(frm)
         box.columnconfigure(2, weight=1)
         ttk.Label(box, text=title, style="Market.TLabel", font=self._fonts["bold"], foreground=color).grid(
@@ -328,7 +330,10 @@ class TradeWindow(tk.Toplevel):
         return " · ".join(parts)
 
     def _can_pick_base(self) -> bool:
-        """มีทางเลือกจริงไหม: ยูนีคใช้ฐานเสมอ, ของ magic ไม่รู้ฐาน, ของที่ไม่มีหมวดใช้ฐานอยู่แล้ว."""
+        """มีทางเลือกจริงไหม: ยูนีคใช้ฐานเสมอ, ของ magic ไม่รู้ฐาน, ของที่ไม่มีหมวดใช้ฐานอยู่แล้ว,
+        ฐานของ Waystone คือ Tier ซึ่งมีช่องของตัวเอง."""
+        if is_waystone(self.item):
+            return False
         query = build_query(self.item, [])
         return self.item.rarity != "Unique" and item_type(self.item) is not None and "type" not in query
 

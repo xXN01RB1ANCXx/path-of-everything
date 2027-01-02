@@ -41,6 +41,7 @@ CATEGORIES = {
     "One Hand Swords": "weapon.onesword", "Two Hand Swords": "weapon.twosword",
     "One Hand Axes": "weapon.oneaxe", "Two Hand Axes": "weapon.twoaxe",
     "Jewels": "jewel", "Life Flasks": "flask.life", "Mana Flasks": "flask.mana",
+    "Waystones": "map.waystone",
 }
 
 GROUPS = {"e": "explicit", "i": "implicit", "f": "fractured", "c": "crafted",
@@ -50,6 +51,15 @@ _EXPLICIT = "efcd"
 
 # ค่าที่โชว์บนตัวไอเทม (ไม่ใช่ม็อด) -> ชื่อช่องของเว็บ
 _PROPERTIES = {"Armour": "ar", "Evasion Rating": "ev", "Energy Shield": "es"}
+
+# ค่าบนตัว Waystone -> ชื่อช่องของเว็บ (เทียบกับป้ายบนเว็บแล้ว ธ.ค. 2026). "" = เว็บไม่มีช่องนี้ โชว์เฉย ๆ
+_WAYSTONE = {"Monster Level": "", "Revives Available": "map_revives", "Item Rarity": "map_iir",
+             "Monster Rarity": "map_rare_monsters", "Rare Monsters": "map_rare_monsters",
+             "Pack Size": "map_packsize", "Monster Pack Size": "map_packsize",
+             "Monster Effectiveness": "map_magic_monsters", "Magic Monsters": "map_magic_monsters",
+             "Waystone Drop Chance": "map_bonus"}
+_WAYSTONE_TIER = re.compile(r"Waystone \(Tier (\d+)\)")
+_WAYSTONE_LINE = re.compile(r"^([A-Z][A-Za-z ]+):\s*([+-]?\d+(?:\.\d+)?)(%?)(?: \(augmented\))?$")
 
 _HEADER = re.compile(r"^\{ (.+) \}$")
 _TAG = re.compile(r" \((implicit|rune|crafted|enchant|fractured|desecrated)\)$")
@@ -71,7 +81,7 @@ class Mod:
     """ม็อดหนึ่งบรรทัดที่เอาไปค้นได้ (ids ว่าง = ค้นไม่ได้ โชว์ให้รู้เฉย ๆ)."""
 
     text: str
-    kind: str                      # ชื่อกลุ่ม: explicit / implicit / rune / ... หรือ "property"
+    kind: str                      # ชื่อกลุ่ม: explicit / implicit / rune / ... "property" | "waystone"
     ids: tuple[str, ...] = ()
     value: float | None = None     # None = ม็อดไม่มีตัวเลขให้กรอง
     decimals: int = 0
@@ -79,6 +89,7 @@ class Mod:
     tier: int | None = None        # 1 = ดีสุด (มีเฉพาะข้อความแบบละเอียด)
     roll: float | None = None      # สุ่มได้ดีแค่ไหนในช่วงของเทียร์นี้ 0-100 (มีเฉพาะข้อความแบบละเอียด)
     affix: str = ""                # "prefix" | "suffix" | "" = ไม่ใช่ affix หรือข้อความแบบสั้นไม่ได้บอก
+    exact: bool = False            # True = ต้องเท่ากันพอดี (เช่น Tier ของ Waystone) ไม่ขึ้นกับ Broad / Exact
     continues: bool = False        # บรรทัดที่ 2 ขึ้นไปของ affix เดียวกัน (hybrid) — นับเป็นตัวเดียวกับบรรทัดบน
 
     def limit(self, broad: bool) -> float | None:
@@ -93,6 +104,8 @@ class Mod:
 
     def limits(self, broad: bool) -> tuple[float | None, float | None]:
         """ค่าเริ่มต้นของช่อง (ต่ำสุด, สูงสุด) — จำกัดแค่ด้านที่แย่กว่าชิ้นนี้."""
+        if self.exact:
+            return self.value, self.value
         limit = self.limit(broad)
         return (None, limit) if self.at_most else (limit, None)
 
@@ -377,6 +390,33 @@ def parse_properties(text: str) -> list[Mod]:
     return found
 
 
+def is_waystone(item: ParsedItem) -> bool:
+    """เกมไทยมีชนิดไอเทมเป็นไทย แต่ชื่อฐานถูกแปลงเป็นอังกฤษแล้ว -> ดูจากชื่อฐานด้วย."""
+    return item.item_class == "Waystones" or _WAYSTONE_TIER.search(item.base_type) is not None
+
+
+def parse_waystone(text: str, item: ParsedItem) -> list[Mod]:
+    """Tier และค่าบนตัว Waystone (Item Rarity, Pack Size ...). บรรทัดไหนเกมไม่ได้เขียน = ไม่มีในผลลัพธ์."""
+    if not is_waystone(item):
+        return []
+    found: dict[str, Mod] = {}
+    tier = _WAYSTONE_TIER.search(item.base_type)
+    if tier:
+        found["map_tier"] = Mod(f"Waystone Tier: {tier.group(1)}", "waystone", ("map_tier",), float(tier.group(1)),
+                                exact=True)
+    for section in _sections(text)[1:]:
+        for line in section:
+            m = _WAYSTONE_LINE.match(line)
+            if m is None or m.group(1) not in _WAYSTONE:
+                continue
+            code = _WAYSTONE[m.group(1)]
+            value = float(m.group(2))
+            found.setdefault(code, Mod(
+                f"{m.group(1)}: {m.group(2)}{m.group(3)}", "waystone", (code,) if code else (), value,
+                decimals=len(m.group(2).partition(".")[2]), at_most=code == "map_revives"))
+    return list(found.values())
+
+
 def item_type(item: ParsedItem) -> str | None:
     """ชื่อฐานที่เว็บรู้จัก. ของ magic มีแต่ชื่อเต็มรวม affix -> ไม่รู้ฐาน."""
     return None if item.rarity == "Magic" else item.base_type.removeprefix("Superior ")
@@ -388,7 +428,10 @@ def searchable(item: ParsedItem) -> bool:
 
 
 def default_picks(item: ParsedItem, mods: list[Mod]) -> set[int]:
-    """ติ๊กให้ก่อน: ของ rare/magic = ม็อดเทียร์ดีสุดไม่เกิน 3 ตัว. ยูนีคค้นด้วยชื่อก็พอ."""
+    """ติ๊กให้ก่อน: ของ rare/magic = ม็อดเทียร์ดีสุดไม่เกิน 3 ตัว. ยูนีคค้นด้วยชื่อก็พอ.
+    Waystone = แค่ Tier: ติ๊กทุกค่าแล้วแทบไม่เหลือใบให้เทียบ ให้ผู้ใช้เลือกเองว่าสนใจค่าไหน."""
+    if is_waystone(item):
+        return {i for i, m in enumerate(mods) if m.exact}
     if item.rarity not in ("Rare", "Magic"):
         return set()
     ranked = sorted((m.tier, i) for i, m in enumerate(mods)
@@ -402,10 +445,14 @@ def build_query(item: ParsedItem, picks: list[tuple[Mod, float | None, float | N
     stats: list[dict] = []
     must: list[dict] = []
     equipment: dict[str, dict] = {}
+    waystone: dict[str, dict] = {}
     for mod, low, high in picks:
         value = {side: _tidy(limit) for side, limit in (("min", low), ("max", high)) if limit is not None}
         if mod.kind == "property":
             equipment[mod.ids[0]] = value
+            continue
+        if mod.kind == "waystone":
+            waystone[mod.ids[0]] = value
             continue
         ids = mod.ids
         if item.rarity == "Unique":  # ม็อดประจำตัวยูนีคเป็น explicit เสมอ — ตัวกรองน้อยลง เว็บรับได้มากขึ้น
@@ -418,7 +465,7 @@ def build_query(item: ParsedItem, picks: list[tuple[Mod, float | None, float | N
     query: dict = {"status": {"option": listing.status},
                    "stats": [{"type": "and", "filters": must}, *stats]}
     filters: dict = {}
-    category = CATEGORIES.get(item.item_class)
+    category = CATEGORIES["Waystones"] if is_waystone(item) else CATEGORIES.get(item.item_class)
     base = item_type(item)
     if item.rarity == "Unique":
         query["name"], query["type"] = item.name, base
@@ -428,6 +475,8 @@ def build_query(item: ParsedItem, picks: list[tuple[Mod, float | None, float | N
         filters["type_filters"] = {"filters": {"category": {"option": category}}}
     if equipment:
         filters["equipment_filters"] = {"filters": equipment}
+    if waystone:
+        filters["map_filters"] = {"filters": waystone}
     trade = {name: {"option": option} for name, option in (("price", listing.price), ("indexed", listing.listed)) if option}
     if trade:
         filters["trade_filters"] = {"filters": trade}

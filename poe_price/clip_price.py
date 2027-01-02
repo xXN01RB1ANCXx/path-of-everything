@@ -102,4 +102,7 @@ def quote_item(snapshot: PriceSnapshot, item: ParsedItem) -> ClipQuote:
     entry = result.entry if result.method in ("exact", "gem") else None
     title = f"{item.stack}x {item.name}" if item.stack > 1 else item.name
     note = None if entry is not None else tr("ไม่มีราคาใน poe.ninja", "no price on poe.ninja")
+    if entry is not None and entry.jump:
+        note = tr(f"ราคาผิดปกติ (สูงกว่าเดิม {entry.jump:,.0f} เท่า) จึงไม่โชว์",
+                  f"unusual price ({entry.jump:,.0f}× its usual one), not shown")
     return ClipQuote(title, entry, quantity=item.stack, note=note)
